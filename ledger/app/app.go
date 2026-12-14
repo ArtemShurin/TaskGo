@@ -15,12 +15,15 @@ import (
 // Public types shared by the Ledger CLI and the separate Gateway module.
 type (
 	Service         = service.Service
+	ImportSummary   = service.ImportSummary
+	ImportError     = service.ImportError
 	Transaction     = domain.Transaction
 	Budget          = domain.Budget
 	ReportSummary   = domain.ReportSummary
 	ValidationError = service.ValidationError
 )
 
+const MaxWorkers = service.MaxWorkers
 const BudgetPeriod = service.BudgetPeriod
 
 var (

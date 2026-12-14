@@ -23,6 +23,9 @@ func NewRouterWithTimeout(svc app.Service, timeout time.Duration) http.Handler {
 	mux.HandleFunc("GET /api/transactions", h.listTransactionsHandler)
 	mux.HandleFunc("/api/transactions", methodNotAllowedHandler)
 
+	mux.HandleFunc("POST /api/transactions/bulk", h.importTransactions)
+	mux.HandleFunc("/api/transactions/bulk", methodNotAllowedHandler)
+
 	mux.HandleFunc("POST /api/budgets", h.createBudgetHandler)
 	mux.HandleFunc("GET /api/budgets", h.listBudgetsHandler)
 	mux.HandleFunc("/api/budgets", methodNotAllowedHandler)

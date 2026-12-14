@@ -17,6 +17,7 @@ type Service interface {
 	SetBudget(context.Context, domain.Budget) error
 	ListBudgets(context.Context) ([]domain.Budget, error)
 	AddTransaction(context.Context, domain.Transaction) (domain.Transaction, error)
+	ImportTransactions(context.Context, []domain.Transaction, int) (ImportSummary, error)
 	ListTransactions(context.Context) ([]domain.Transaction, error)
 	GetReportSummary(ctx context.Context, from, to string) (domain.ReportSummary, error)
 	LoadBudgets(context.Context, io.Reader) error
@@ -29,14 +30,15 @@ type Cache interface {
 }
 
 type ledger struct {
-	budgets  domain.BudgetRepository
-	expenses domain.ExpenseRepository
-	cache    Cache
-	addMu    sync.Mutex
+	budgets    domain.BudgetRepository
+	expenses   domain.ExpenseRepository
+	cache      Cache
+	categoryMu sync.Mutex
+	categories map[string]*categoryLock
 }
 
 func New(b domain.BudgetRepository, e domain.ExpenseRepository, c Cache) Service {
-	return &ledger{budgets: b, expenses: e, cache: c}
+	return &ledger{budgets: b, expenses: e, cache: c, categories: make(map[string]*categoryLock)}
 }
 
 type ValidationError struct{ Err error }
@@ -57,8 +59,14 @@ func (s *ledger) AddTransaction(ctx context.Context, tx domain.Transaction) (dom
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, &ValidationError{err}
 	}
-	s.addMu.Lock()
-	defer s.addMu.Unlock()
+	release, err := s.lockCategory(ctx, tx.Category)
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+	defer release()
+	if err := ctx.Err(); err != nil {
+		return domain.Transaction{}, err
+	}
 	b, found, err := s.budgets.BudgetByCategory(ctx, tx.Category)
 	if err != nil {
 		return domain.Transaction{}, err
