@@ -42,15 +42,16 @@ func ConfigFromEnv() (Config, error) {
 
 func NewClient(cfg Config) *redis.Client {
 	return redis.NewClient(&redis.Options{
-		Addr:          cfg.Addr,
-		Password:      cfg.Password,
-		DB:            cfg.DB,
-		DialTimeout:   opTimeout,
-		ReadTimeout:   opTimeout,
-		WriteTimeout:  opTimeout,
-		PoolTimeout:   opTimeout,
-		MaxRetries:    -1,
-		DialerRetries: 1,
+		Addr:                  cfg.Addr,
+		Password:              cfg.Password,
+		DB:                    cfg.DB,
+		ContextTimeoutEnabled: true,
+		DialTimeout:           opTimeout,
+		ReadTimeout:           opTimeout,
+		WriteTimeout:          opTimeout,
+		PoolTimeout:           opTimeout,
+		MaxRetries:            -1,
+		DialerRetries:         1,
 	})
 }
 

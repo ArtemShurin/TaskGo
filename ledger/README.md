@@ -29,7 +29,7 @@
 | `ListBudgets(ctx)`                  | `budgets:all` из Redis или `SELECT category, limit_amount FROM budgets ORDER BY category` |
 | `AddTransaction(ctx, tx)`             | лимит категории → `COALESCE(SUM(amount), 0)` по категории → если `spent + amount > limit`, ошибка `budget exceeded` без вставки, иначе `INSERT ... RETURNING id` |
 | `ListTransactions(ctx)`             | `SELECT id, amount, category, description, date FROM expenses ORDER BY date DESC, id DESC` |
-| `GetReportSummary(ctx, from, to)`| кеш `report:summary:<from>:<to>` или `SUM(amount) ... GROUP BY category` за период |
+| `GetReportSummary(ctx, from, to)`| кеш `report:summary:<from>:<to>` или параллельные `SUM(amount)` за период |
 | `LoadBudgets(ctx, r)`                 | проверяет все бюджеты из JSON и сохраняет их в одной SQL-транзакции |
 | `dbtest.Reset(t, client)` | очистка тестовых таблиц и ключей кеша, если передан клиент |
 
@@ -155,6 +155,14 @@ Ledger пишет `cache disabled, working without Redis` и работает н
 | `SetMaxIdleConns`       | 5 |
 | `SetConnMaxLifetime`    | 30 минут |
 
+## Конкурентный расчёт отчёта
+
+Для `GET /api/reports/summary` сервис проверяет даты `from` и `to` в формате `YYYY-MM-DD`. При промахе кеша репозиторий получает отсортированные категории через `SELECT DISTINCT` за период, включая обе границы. Для каждой категории `sync.WaitGroup.Go` запускает отдельную горутину с запросом суммы за тот же период. Пул ограничивает число одновременных соединений с PostgreSQL.
+
+Каждая горутина записывает только свой элемент среза. После `Wait()` сервис складывает суммы в копейках. Если трат нет, результат содержит `"total":0` и `"by_category":[]`.
+
+Контекст запроса передаётся в Redis, `QueryContext` и `QueryRowContext`. При ошибке одной категории сервис отменяет остальные запросы и не кеширует частичный результат. Пока идёт расчёт, `time.Ticker` каждые 400 мс пишет в лог `report: calculation in progress`. Сервис останавливает тикер и дожидается фоновой горутины при любом исходе. При попадании в кеш расчёт и тикер не запускаются.
+
 ## Кеш Redis
 
 | Ключ                         | Что хранится              | TTL  | Сброс |
@@ -209,4 +217,5 @@ go test ./... -v
 | `db/db_test.go`        | строка подключения из env и скрытие пароля |
 | `cache/cache_test.go`  | настройки Redis из env |
 | `internal/service/service_test.go` | проверка лимита и валидации без базы данных |
+| `internal/service/report_test.go` | параллельность, отмена и завершение рабочих горутин с виртуальным временем `testing/synctest` |
 | `app/app_test.go` | отмена контекста при подключении |

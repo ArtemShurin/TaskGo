@@ -48,7 +48,7 @@ func NewService(t testing.TB, c service.Cache) service.Service {
 
 func Reset(t testing.TB, client *cache.Store) {
 	t.Helper()
-	if _, err := Setup(t).Exec("TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
+	if _, err := Setup(t).ExecContext(context.Background(), "TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
 		t.Fatal(err)
 	}
 	if client != nil {
@@ -112,7 +112,7 @@ func connect() error {
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
 	}
-	if err := goose.Up(conn, "."); err != nil {
+	if err := goose.UpContext(context.Background(), conn, "."); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	testDB = conn
@@ -138,13 +138,13 @@ func ensureDatabase(dsn string) error {
 	defer conn.Close()
 
 	var exists bool
-	if err := conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, name).Scan(&exists); err != nil {
+	if err := conn.QueryRowContext(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, name).Scan(&exists); err != nil {
 		return fmt.Errorf("check database %q: %w", name, err)
 	}
 	if exists {
 		return nil
 	}
-	if _, err := conn.Exec(`CREATE DATABASE ` + quoteIdent(name)); err != nil {
+	if _, err := conn.ExecContext(context.Background(), `CREATE DATABASE `+quoteIdent(name)); err != nil {
 		return fmt.Errorf("create database %q: %w", name, err)
 	}
 	return nil

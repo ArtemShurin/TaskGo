@@ -10,7 +10,7 @@ HTTP → Gateway → app.Service → интерфейсы domain → repository/
                         └──→ интерфейс Cache → Redis
 ```
 
-При старте Gateway вызывает `app.Open(ctx)`, регистрирует `defer closeFn()` и передаёт сервис в `api.NewRouter(svc)`. Сервис работает внутри процесса Gateway. PostgreSQL обязателен, Redis опционален. Миграции выполняются отдельно.
+При старте Gateway вызывает `app.Open(ctx)`, регистрирует `defer closeFn()` и передаёт сервис в `api.NewRouterWithTimeout(svc, timeout)`. Сервис работает внутри процесса Gateway. PostgreSQL обязателен, Redis опционален. Миграции выполняются отдельно.
 
 ## Быстрый старт
 
@@ -53,6 +53,24 @@ HTTP → Gateway → app.Service → интерфейсы domain → repository/
 
 Подробности, переменные окружения и примеры cURL (включая двойной запрос
 `GET /api/reports/summary` для проверки кеша) — в README сервисов.
+
+## Таймауты запросов
+
+По умолчанию Gateway даёт каждому запросу 2 секунды. Переменная `REQUEST_TIMEOUT` принимает длительность Go, например `500ms` или `3s`. При отмене или истечении времени API возвращает HTTP 504 и `{"error":"request timed out or canceled"}`.
+
+## Отчёт по категориям
+
+```sh
+curl "http://localhost:8080/api/reports/summary?from=2025-03-01&to=2025-03-31"
+```
+
+Пример ответа за март с учётом обеих границ периода
+
+```json
+{"from":"2025-03-01","to":"2025-03-31","total":19,"by_category":[{"category":"bus","total":5},{"category":"food","total":14}]}
+```
+
+При отсутствии записи в кеше Ledger вычисляет суммы параллельно. [Описание расчёта](ledger/README.md#конкурентный-расчёт-отчёта) и [настройка таймаута](gateway/README.md#таймауты-запросов).
 
 ## Тесты и покрытие
 

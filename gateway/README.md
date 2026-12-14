@@ -11,7 +11,7 @@ if err != nil {
     return err
 }
 defer closeFn()
-return http.ListenAndServe(":8080", api.NewRouter(svc))
+return http.ListenAndServe(":8080", api.NewRouterWithTimeout(svc, timeout))
 ```
 
 Обработчики передают `r.Context()` в методы `app.Service`, преобразуют DTO и сопоставляют ошибки сервиса с HTTP-статусами. Подключениями и сборкой зависимостей занимается Ledger.
@@ -42,11 +42,26 @@ go run .
 ```
 connected to database postgres://postgres:xxxxx@localhost:5432/cashapp?sslmode=disable
 connected to redis localhost:6379 (db 0)
-Gateway service started on :8080
+Gateway service started on :8080 (timeout 2s)
 ```
 
 Без PostgreSQL Gateway завершается с понятной ошибкой. Без Redis он
 работает, но отчёт каждый раз считается в базе.
+
+## Таймауты запросов
+
+Middleware устанавливает `context.WithTimeout` для всех маршрутов, включая `/ping`. По умолчанию действует лимит **2 секунды**. Задайте положительное значение `REQUEST_TIMEOUT` перед запуском. При неверном значении Gateway завершится с ошибкой.
+
+Пример для PowerShell из каталога `gateway`
+
+```powershell
+$env:REQUEST_TIMEOUT = "50ms"
+go run .
+```
+
+После остановки процесса выполните `Remove-Item Env:REQUEST_TIMEOUT` и снова `go run .` для возврата к 2 секундам. В Git Bash можно запустить один процесс командой `REQUEST_TIMEOUT=50ms go run .`.
+
+При истечении времени или отмене контекста Gateway возвращает **504 Gateway Timeout** с телом `{"error":"request timed out or canceled"}`. Если клиент уже разорвал соединение, доставить ответ невозможно. Middleware накапливает ответ обработчика в памяти, чтобы при таймауте клиент не получил часть успешного ответа. Отмена передаётся до SQL-запросов Ledger.
 
 ## Эндпоинты
 
@@ -73,6 +88,7 @@ Gateway service started on :8080
 | `404`  | неизвестный путь |
 | `405`  | неподдерживаемый метод |
 | `409`  | трата превышает бюджет категории (`budget exceeded`), запись не добавляется |
+| `504`  | истёк таймаут или запрос отменён |
 | `500`  | ошибка базы или другая внутренняя ошибка |
 
 Каждый запрос логируется: метод, путь, статус и длительность.
@@ -119,7 +135,9 @@ curl http://localhost:8080/api/transactions
 curl http://localhost:8080/api/budgets
 ```
 
-### Эффект кеша
+### Отчёт по категориям
+
+Обе даты обязательны. Неверный формат, несуществующая дата или `from > to` дают HTTP 400. Суммы считаются параллельно по категориям. Для проверки таймаута выбирайте период без записи в кеше. Быстрый запрос может завершиться даже за 50 мс.
 
 Выполните отчёт дважды подряд:
 
@@ -168,7 +186,7 @@ docker exec ledger-postgres psql -U postgres -d cashapp -c "SELECT * FROM budget
 - `dto.go` — DTO запросов и ответов и функции преобразования в доменные
   модели из `ledger/app`;
 - `handlers.go` — обработчики и запись JSON-ответов;
-- `middleware.go` — логирование запросов и заголовок `Content-Type`;
+- `middleware.go` — таймаут, логирование запросов и заголовок `Content-Type`;
 - `router.go` — маршруты и подключение middleware.
 
 ## Тесты
@@ -181,3 +199,5 @@ go test ./... -v
 настоящих PostgreSQL (`cashapp_test`) и Redis (db `15`): все эндпоинты,
 статусы 201/200/400/404/405/409, формат ошибок, `Content-Type`, отчёт и его
 кеширование.
+
+`internal/api/middleware_test.go` проверяет лимит в 2 секунды, отмену и отбрасывание позднего ответа без подключения к базе.

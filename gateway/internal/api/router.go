@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"ledger/app"
 )
@@ -9,6 +10,10 @@ import (
 type handlers struct{ svc app.Service }
 
 func NewRouter(svc app.Service) http.Handler {
+	return NewRouterWithTimeout(svc, DefaultTimeout)
+}
+
+func NewRouterWithTimeout(svc app.Service, timeout time.Duration) http.Handler {
 	h := handlers{svc: svc}
 	mux := http.NewServeMux()
 
@@ -27,5 +32,5 @@ func NewRouter(svc app.Service) http.Handler {
 
 	mux.HandleFunc("/", notFoundHandler)
 
-	return LoggingMiddleware(JSONContentTypeMiddleware(mux))
+	return LoggingMiddleware(JSONContentTypeMiddleware(TimeoutMiddleware(timeout, mux)))
 }

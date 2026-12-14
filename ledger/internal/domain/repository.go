@@ -14,5 +14,6 @@ type ExpenseRepository interface {
 	AddTransaction(context.Context, Transaction) (Transaction, error)
 	ListTransactions(context.Context) ([]Transaction, error)
 	SumByCategory(context.Context, string) (float64, error)
-	CategoryTotals(ctx context.Context, from, to string) ([]CategoryTotal, error)
+	Categories(ctx context.Context, from, to string) ([]string, error)
+	SumForPeriod(ctx context.Context, category, from, to string) (float64, error)
 }

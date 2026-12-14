@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -23,6 +24,9 @@ func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Reques
 	tx := req.ToDomain()
 
 	created, err := h.svc.AddTransaction(r.Context(), tx)
+	if canceled(w, r, err) {
+		return
+	}
 	var validation *app.ValidationError
 	if errors.As(err, &validation) {
 		writeError(w, http.StatusBadRequest, validation.Error())
@@ -43,6 +47,9 @@ func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Reques
 
 func (h handlers) listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
 	transactions, err := h.svc.ListTransactions(r.Context())
+	if canceled(w, r, err) {
+		return
+	}
 	if err != nil {
 		log.Printf("failed to list transactions: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -66,6 +73,9 @@ func (h handlers) createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 	b := req.ToDomain()
 
 	err := h.svc.SetBudget(r.Context(), b)
+	if canceled(w, r, err) {
+		return
+	}
 	var validation *app.ValidationError
 	if errors.As(err, &validation) {
 		writeError(w, http.StatusBadRequest, validation.Error())
@@ -82,6 +92,9 @@ func (h handlers) createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 
 func (h handlers) listBudgetsHandler(w http.ResponseWriter, r *http.Request) {
 	budgets, err := h.svc.ListBudgets(r.Context())
+	if canceled(w, r, err) {
+		return
+	}
 	if err != nil {
 		log.Printf("failed to list budgets: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -104,6 +117,9 @@ func (h handlers) reportSummaryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	report, err := h.svc.GetReportSummary(r.Context(), from, to)
+	if canceled(w, r, err) {
+		return
+	}
 	if errors.Is(err, app.ErrInvalidPeriod) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -134,4 +150,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, ErrorResponse{Error: msg})
+}
+
+func canceled(w http.ResponseWriter, r *http.Request, err error) bool {
+	if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		writeTimeout(w)
+		return true
+	}
+	return false
 }

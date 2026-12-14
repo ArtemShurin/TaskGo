@@ -135,26 +135,30 @@ func upsertBudget(ctx context.Context, e execer, b domain.Budget) error {
 	return err
 }
 
-func (r *Repository) CategoryTotals(ctx context.Context, from, to string) ([]domain.CategoryTotal, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT category, SUM(amount) FROM expenses
-		 WHERE date BETWEEN $1 AND $2
-		 GROUP BY category ORDER BY category`, from, to)
+func (r *Repository) Categories(ctx context.Context, from, to string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT category FROM expenses
+ WHERE date BETWEEN $1 AND $2 ORDER BY category`, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("report summary: %w", err)
+		return nil, fmt.Errorf("report categories: %w", err)
 	}
 	defer rows.Close()
-
-	totals := []domain.CategoryTotal{}
+	var categories []string
 	for rows.Next() {
-		var ct domain.CategoryTotal
-		if err := rows.Scan(&ct.Category, &ct.Total); err != nil {
-			return nil, fmt.Errorf("scan report row: %w", err)
+		var category string
+		if err := rows.Scan(&category); err != nil {
+			return nil, fmt.Errorf("scan category: %w", err)
 		}
-		totals = append(totals, ct)
+		categories = append(categories, category)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("report summary: %w", err)
+	return categories, rows.Err()
+}
+
+func (r *Repository) SumForPeriod(ctx context.Context, category, from, to string) (float64, error) {
+	var total float64
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount),0) FROM expenses
+ WHERE category=$1 AND date BETWEEN $2 AND $3`, category, from, to).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("report category sum: %w", err)
 	}
-	return totals, nil
+	return total, nil
 }
