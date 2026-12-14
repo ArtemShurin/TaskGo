@@ -25,6 +25,31 @@ services:
       timeout: 3s
       retries: 10
 
+  migrate:
+    build: ./ledger
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+
+  auth:
+    build: ./auth
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
+      AUTH_PORT: "${AUTH_PORT:-50052}"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_TTL: ${JWT_TTL:-1h}
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 $$AUTH_PORT"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   ledger:
     build: ./ledger
     environment:
@@ -32,31 +57,50 @@ services:
       REDIS_ADDR: redis:6379
       REDIS_DB: "${REDIS_DB:-0}"
       LEDGER_PORT: "${LEDGER_PORT:-50051}"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 $$LEDGER_PORT"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
-        condition: service_started
+        condition: service_healthy
 
   gateway:
     build: ./gateway
     environment:
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      AUTH_ADDR: ${AUTH_ADDR:-auth:50052}
       LEDGER_ADDR: ${LEDGER_ADDR:-ledger:50051}
       GATEWAY_PORT: "${GATEWAY_PORT:-8080}"
       REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
     ports:
-      - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
     depends_on:
       db:
         condition: service_healthy
+      auth:
+        condition: service_healthy
       ledger:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$GATEWAY_PORT/ping"]
       interval: 5s
       timeout: 3s
       retries: 6
       start_period: 3s
+
+  tunnel:
+    profiles: ["demo"]
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://gateway:${GATEWAY_PORT:-8080}"]
+    depends_on:
+      gateway:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -59,7 +59,7 @@ func TestCanceledRequest(t *testing.T) {
 	cancel()
 	for _, path := range []string{"/ping", "/api/budgets", "/api/transactions", "/api/reports/summary"} {
 		rec := httptest.NewRecorder()
-		NewRouter(nil).ServeHTTP(rec, httptest.NewRequestWithContext(ctx, "GET", path, nil))
+		NewRouter(nil, nil, testKey, DefaultTimeout).ServeHTTP(rec, httptest.NewRequestWithContext(ctx, "GET", path, nil))
 		assertStatus(t, rec, 504)
 		assertErrorBody(t, rec, "request timed out or canceled")
 	}

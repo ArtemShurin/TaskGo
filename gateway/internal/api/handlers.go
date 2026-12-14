@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 
@@ -23,7 +24,8 @@ func (h handlers) pingHandler(w http.ResponseWriter, r *http.Request) {
 
 func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	var req CreateTransactionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
@@ -40,22 +42,23 @@ func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (h handlers) listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
-	transactions, err := h.svc.ListTransactions(r.Context(), &emptypb.Empty{})
+	resp := []TransactionResponse{}
+	err := h.history(r, false, func(page *pb.HistoryResponse) {
+		for _, tx := range page.Transactions {
+			resp = append(resp, NewTransactionResponse(tx))
+		}
+	})
 	if err != nil {
 		writeRPCError(w, r, err)
 		return
-	}
-
-	resp := make([]TransactionResponse, 0, len(transactions.Transactions))
-	for _, tx := range transactions.Transactions {
-		resp = append(resp, NewTransactionResponse(tx))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h handlers) createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 	var req CreateBudgetRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
@@ -128,14 +131,16 @@ func writeRPCError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	switch st.Code() {
+	case codes.Unauthenticated:
+		writeError(w, 401, st.Message())
 	case codes.InvalidArgument:
 		writeError(w, http.StatusBadRequest, st.Message())
-	case codes.FailedPrecondition, codes.Aborted:
+	case codes.FailedPrecondition, codes.Aborted, codes.AlreadyExists:
 		writeError(w, http.StatusConflict, st.Message())
 	case codes.DeadlineExceeded, codes.Canceled:
 		writeTimeout(w)
 	default:
-		log.Printf("Ledger RPC %s: %v", r.URL.Path, err)
+		log.Printf("RPC %s: %v", r.URL.Path, err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }

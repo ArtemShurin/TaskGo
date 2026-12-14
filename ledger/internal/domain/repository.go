@@ -11,9 +11,10 @@ type BudgetRepository interface {
 }
 
 type ExpenseRepository interface {
+	HistoryPage(ctx context.Context, beforeDate string, beforeID int64, limit int) ([]Transaction, error)
 	AddTransaction(context.Context, Transaction) (Transaction, error)
 	ListTransactions(context.Context) ([]Transaction, error)
-	SumByCategory(context.Context, string) (float64, error)
+	SumByCategory(context.Context, string, string) (float64, error)
 	Categories(ctx context.Context, from, to string) ([]string, error)
 	SumForPeriod(ctx context.Context, category, from, to string) (float64, error)
 }

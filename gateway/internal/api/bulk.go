@@ -36,7 +36,7 @@ func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var batch []CreateTransactionRequest
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	if err := decoder.Decode(&batch); err != nil || batch == nil || decoder.Decode(new(any)) != io.EOF {
 		writeError(w, http.StatusBadRequest, "expected a JSON array of transactions")
 		return
@@ -55,6 +55,10 @@ func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, r, err)
 		return
 	}
+	writeImport(w, summary)
+}
+
+func writeImport(w http.ResponseWriter, summary *pb.ImportTransactionsResponse) {
 	resp := importResponse{Accepted: summary.Accepted, Rejected: summary.Rejected, Errors: make([]importErrorResponse, len(summary.Errors))}
 	for i, item := range summary.Errors {
 		resp.Errors[i] = importErrorResponse{Index: int(item.Index), Error: item.Error}

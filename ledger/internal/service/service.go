@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 )
 
 type Service interface {
+	HistoryPage(context.Context, string, int64) ([]domain.Transaction, error)
+	ImportCSV(context.Context, []byte) (ImportSummary, error)
+	ExportCSV(context.Context) ([]byte, error)
 	SetBudget(context.Context, domain.Budget) error
 	ListBudgets(context.Context) ([]domain.Budget, error)
 	AddTransaction(context.Context, domain.Transaction) (domain.Transaction, error)
@@ -24,6 +28,7 @@ type Service interface {
 }
 
 type Cache interface {
+	DeleteByPattern(context.Context, string) error
 	GetJSON(context.Context, string, any) (bool, error)
 	SetJSON(context.Context, string, any, time.Duration) error
 	Delete(context.Context, ...string) error
@@ -33,6 +38,7 @@ type ledger struct {
 	budgets    domain.BudgetRepository
 	expenses   domain.ExpenseRepository
 	cache      Cache
+	versions   [64]cacheVersion
 	categoryMu sync.Mutex
 	categories map[string]*categoryLock
 }
@@ -56,10 +62,11 @@ const (
 )
 
 func (s *ledger) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
+	tx.Category = strings.TrimSpace(tx.Category)
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, &ValidationError{err}
 	}
-	release, err := s.lockCategory(ctx, tx.Category)
+	release, err := s.lockCategory(ctx, scoped(ctx, tx.Category))
 	if err != nil {
 		return domain.Transaction{}, err
 	}
@@ -72,7 +79,7 @@ func (s *ledger) AddTransaction(ctx context.Context, tx domain.Transaction) (dom
 		return domain.Transaction{}, err
 	}
 	if found {
-		spent, err := s.expenses.SumByCategory(ctx, tx.Category)
+		spent, err := s.expenses.SumByCategory(ctx, tx.Category, tx.Date)
 		if err != nil {
 			return domain.Transaction{}, err
 		}
@@ -80,7 +87,11 @@ func (s *ledger) AddTransaction(ctx context.Context, tx domain.Transaction) (dom
 			return domain.Transaction{}, ErrBudgetExceeded
 		}
 	}
-	return s.expenses.AddTransaction(ctx, tx)
+	created, err := s.expenses.AddTransaction(ctx, tx)
+	if err == nil {
+		s.invalidate(ctx, false)
+	}
+	return created, err
 }
 
 func (s *ledger) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
@@ -88,31 +99,82 @@ func (s *ledger) ListTransactions(ctx context.Context) ([]domain.Transaction, er
 }
 
 func (s *ledger) SetBudget(ctx context.Context, b domain.Budget) error {
+	b.Category = strings.TrimSpace(b.Category)
 	if err := b.Validate(); err != nil {
 		return &ValidationError{err}
 	}
 
+	release, err := s.lockCategory(ctx, scoped(ctx, b.Category))
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := s.budgets.UpsertBudget(ctx, b); err != nil {
 		return fmt.Errorf("upsert budget: %w", err)
 	}
-	s.invalidateBudgets(ctx)
+	s.invalidate(ctx, true)
 	return nil
 }
 
-func (s *ledger) invalidateBudgets(ctx context.Context) {
+func scoped(ctx context.Context, key string) string {
+	return fmt.Sprintf("user:%d:%s", domain.Owner(ctx), key)
+}
+
+// A slow read must not repopulate Redis after a newer write invalidated it.
+// A shared slot can only skip a cache fill, never mix the data of two users.
+type cacheVersion struct {
+	sync.Mutex
+	revision uint64
+}
+
+func (s *ledger) version(ctx context.Context) *cacheVersion {
+	return &s.versions[uint64(domain.Owner(ctx))%uint64(len(s.versions))]
+}
+
+func (v *cacheVersion) snapshot() uint64 {
+	v.Lock()
+	defer v.Unlock()
+	return v.revision
+}
+
+func (s *ledger) fill(ctx context.Context, rev uint64, key string, value any, ttl time.Duration) error {
+	v := s.version(ctx)
+	v.Lock()
+	defer v.Unlock()
+	if v.revision != rev {
+		return nil
+	}
+	return s.cache.SetJSON(ctx, key, value, ttl)
+}
+
+func (s *ledger) invalidate(ctx context.Context, budgets bool) {
 	if s.cache == nil {
 		return
 	}
-	if err := s.cache.Delete(ctx, BudgetsCacheKey); err != nil {
+	v := s.version(ctx)
+	v.Lock()
+	defer v.Unlock()
+	v.revision++
+	// The SQL write has already committed. Bound cleanup even if the caller disconnects.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+	defer cancel()
+	if err := s.cache.DeleteByPattern(ctx, scoped(ctx, "report:summary:*")); err != nil {
+		log.Printf("cache: %v", err)
+	}
+	if !budgets {
+		return
+	}
+	if err := s.cache.Delete(ctx, scoped(ctx, BudgetsCacheKey)); err != nil {
 		log.Printf("cache: %v", err)
 	}
 }
 
 func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
+	rev := s.version(ctx).snapshot()
 	useCache := s.cache != nil
 	if useCache {
 		var cached []domain.Budget
-		hit, err := s.cache.GetJSON(ctx, BudgetsCacheKey, &cached)
+		hit, err := s.cache.GetJSON(ctx, scoped(ctx, BudgetsCacheKey), &cached)
 		if err != nil {
 			log.Printf("cache: %v", err)
 			useCache = false
@@ -131,7 +193,7 @@ func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 		result[i].Period = BudgetPeriod
 	}
 	if useCache {
-		if err := s.cache.SetJSON(ctx, BudgetsCacheKey, result, budgetsCacheTTL); err != nil {
+		if err := s.fill(ctx, rev, scoped(ctx, BudgetsCacheKey), result, budgetsCacheTTL); err != nil {
 			log.Printf("cache: %v", err)
 		}
 	}
@@ -149,7 +211,9 @@ func (s *ledger) LoadBudgets(ctx context.Context, r io.Reader) error {
 		return fmt.Errorf("failed to parse budgets JSON: %w", err)
 	}
 
-	for _, b := range list {
+	for i := range list {
+		b := &list[i]
+		b.Category = strings.TrimSpace(b.Category)
 		if err := b.Validate(); err != nil {
 			return fmt.Errorf("invalid budget %q: %w", b.Category, err)
 		}
@@ -158,6 +222,6 @@ func (s *ledger) LoadBudgets(ctx context.Context, r io.Reader) error {
 	if err := s.budgets.UpsertBudgets(ctx, list); err != nil {
 		return err
 	}
-	s.invalidateBudgets(ctx)
+	s.invalidate(ctx, true)
 	return nil
 }

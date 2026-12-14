@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -20,18 +21,19 @@ func (s *ledger) GetReportSummary(ctx context.Context, from, to string) (domain.
 		return domain.ReportSummary{}, err
 	}
 	fromDate, err := time.Parse(time.DateOnly, from)
-	if err != nil {
+	if err != nil || fromDate.Year() < 1 {
 		return domain.ReportSummary{}, fmt.Errorf("%w: from %q, expected YYYY-MM-DD", ErrInvalidPeriod, from)
 	}
 	toDate, err := time.Parse(time.DateOnly, to)
-	if err != nil {
+	if err != nil || toDate.Year() < 1 {
 		return domain.ReportSummary{}, fmt.Errorf("%w: to %q, expected YYYY-MM-DD", ErrInvalidPeriod, to)
 	}
 	if toDate.Before(fromDate) {
 		return domain.ReportSummary{}, fmt.Errorf("%w: from %s is after to %s", ErrInvalidPeriod, from, to)
 	}
 
-	key := ReportCacheKey(from, to)
+	key := scoped(ctx, ReportCacheKey(from, to))
+	rev := s.version(ctx).snapshot()
 	useCache := s.cache != nil
 	if useCache {
 		var cached domain.ReportSummary
@@ -55,6 +57,24 @@ func (s *ledger) GetReportSummary(ctx context.Context, from, to string) (domain.
 		return domain.ReportSummary{}, err
 	}
 
+	if s.budgets != nil {
+		budgets, err := s.budgets.ListBudgets(ctx)
+		if err != nil {
+			return domain.ReportSummary{}, err
+		}
+		months := 1 + 12*(toDate.Year()-fromDate.Year()) + int(toDate.Month()-fromDate.Month())
+		limits := make(map[string]float64, len(budgets))
+		for _, b := range budgets {
+			limits[b.Category] = float64(domain.ToCents(b.Limit)) * float64(months) / 100
+		}
+		for i, ct := range totals {
+			if limit := limits[ct.Category]; limit > 0 {
+				pct := math.Round(ct.Total/limit*10000) / 100
+				totals[i].BudgetLimit = &limit
+				totals[i].BudgetPercent = &pct
+			}
+		}
+	}
 	report := domain.ReportSummary{From: from, To: to, ByCategory: totals}
 	var cents int64
 	for _, ct := range totals {
@@ -62,7 +82,7 @@ func (s *ledger) GetReportSummary(ctx context.Context, from, to string) (domain.
 	}
 	report.Total = float64(cents) / 100
 	if useCache {
-		if err := s.cache.SetJSON(ctx, key, report, reportCacheTTL); err != nil {
+		if err := s.fill(ctx, rev, key, report, reportCacheTTL); err != nil {
 			log.Printf("cache: %v", err)
 		}
 	}

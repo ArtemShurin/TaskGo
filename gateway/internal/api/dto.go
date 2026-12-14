@@ -1,9 +1,29 @@
 package api
 
-import pb "gateway/ledger/v1"
+import (
+	"encoding/json"
+	"errors"
+
+	pb "gateway/ledger/v1"
+)
+
+// Preserve numeric JSON tokens exactly, including bulk items.
+type decimal string
+
+func (d *decimal) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || b[0] == '"' {
+		return errors.New("expected a number")
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*d = decimal(n)
+	return nil
+}
 
 type CreateTransactionRequest struct {
-	Amount      float64 `json:"amount"`
+	Amount      decimal `json:"amount"`
 	Category    string  `json:"category"`
 	Description string  `json:"description"`
 	Date        string  `json:"date"`
@@ -19,7 +39,7 @@ type TransactionResponse struct {
 
 type CreateBudgetRequest struct {
 	Category string  `json:"category"`
-	Limit    float64 `json:"limit"`
+	Limit    decimal `json:"limit"`
 }
 
 type BudgetResponse struct {
@@ -29,8 +49,10 @@ type BudgetResponse struct {
 }
 
 type CategoryTotalResponse struct {
-	Category string  `json:"category"`
-	Total    float64 `json:"total"`
+	BudgetLimit   *float64 `json:"budget_limit,omitempty"`
+	BudgetPercent *float64 `json:"budget_percent,omitempty"`
+	Category      string   `json:"category"`
+	Total         float64  `json:"total"`
 }
 
 type ReportSummaryResponse struct {
@@ -46,10 +68,10 @@ type ErrorResponse struct {
 
 func (r CreateTransactionRequest) ToProto() *pb.CreateTransactionRequest {
 	return &pb.CreateTransactionRequest{
-		Amount:      r.Amount,
-		Category:    r.Category,
-		Description: r.Description,
-		Date:        r.Date,
+		AmountDecimal: string(r.Amount),
+		Category:      r.Category,
+		Description:   r.Description,
+		Date:          r.Date,
 	}
 }
 
@@ -65,8 +87,8 @@ func NewTransactionResponse(tx *pb.Transaction) TransactionResponse {
 
 func (r CreateBudgetRequest) ToProto() *pb.CreateBudgetRequest {
 	return &pb.CreateBudgetRequest{
-		Category: r.Category,
-		Limit:    r.Limit,
+		Category:     r.Category,
+		LimitDecimal: string(r.Limit),
 	}
 }
 
@@ -78,7 +100,7 @@ func NewReportSummaryResponse(r *pb.ReportSummaryResponse) ReportSummaryResponse
 		ByCategory: make([]CategoryTotalResponse, 0, len(r.ByCategory)),
 	}
 	for _, ct := range r.ByCategory {
-		resp.ByCategory = append(resp.ByCategory, CategoryTotalResponse{Category: ct.Category, Total: ct.Total})
+		resp.ByCategory = append(resp.ByCategory, CategoryTotalResponse{Category: ct.Category, Total: ct.Total, BudgetLimit: ct.BudgetLimit, BudgetPercent: ct.BudgetPercent})
 	}
 	return resp
 }

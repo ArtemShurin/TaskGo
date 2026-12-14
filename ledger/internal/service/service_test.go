@@ -19,7 +19,7 @@ func (r *testRepository) BudgetByCategory(_ context.Context, category string) (d
 	return domain.Budget{Category: category, Limit: 0.30}, category == "food", nil
 }
 
-func (r *testRepository) SumByCategory(context.Context, string) (float64, error) {
+func (r *testRepository) SumByCategory(context.Context, string, string) (float64, error) {
 	return r.spent, nil
 }
 
@@ -37,6 +37,7 @@ func TestBudgetRule(t *testing.T) {
 	if _, err := svc.AddTransaction(t.Context(), tx); err != nil {
 		t.Fatal(err)
 	}
+	tx.Category = "  food "
 	if _, err := svc.AddTransaction(t.Context(), tx); !errors.Is(err, ErrBudgetExceeded) || repo.inserts != 1 {
 		t.Fatalf("exceeded budget: err=%v inserts=%d", err, repo.inserts)
 	}

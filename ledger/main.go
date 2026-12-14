@@ -8,8 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/pressly/goose/v3"
 	"ledger/app"
+	"ledger/db"
 	"ledger/internal/rpc"
+	"ledger/migrations"
 )
 
 func main() {
@@ -21,6 +24,18 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		conn, err := db.Connect(ctx, db.DSNFromEnv())
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		goose.SetBaseFS(migrations.FS)
+		if err := goose.SetDialect("postgres"); err != nil {
+			return err
+		}
+		return goose.UpContext(ctx, conn, ".")
+	}
 	svc, closeFn, err := app.Open(ctx)
 	if err != nil {
 		return err

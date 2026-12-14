@@ -1,43 +1,31 @@
-# Запуск TaskGo на подготовленной ВМ
+# HTTPS для Google Таблиц
 
-Проверка команд Compose выполнена локально. Для развёртывания подойдёт Linux с 2 vCPU, 2 ГБ RAM, SSH, Docker Compose v2, GNU Make, Goose и curl. На машине должна быть копия проекта с обоими модулями и сгенерированным кодом. В примерах каталог проекта — `~/TaskGo`.
+Необязательный вариант для отдельной Linux-ВМ с Docker Engine, Compose v2 и OpenSSL. Для локальной проверки достаточно [основного Compose](../README.md). Публичный адрес нужен при подключении Google Apps Script.
 
-## Подготовка
+1. Направьте DNS-имя на ВМ. Разрешите входящие TCP 80 и 443. Оставьте базу, Redis и Gateway привязанными к 127.0.0.1. Порты gRPC наружу не публикуются.
+2. Скопируйте проект без .env на ВМ. В корне новой установки подготовьте настройки. Замените api.example.org на собственное имя. Не запускайте генерацию заново поверх существующего тома PostgreSQL.
 
-Подключитесь к машине по SSH. Ограничьте входящий TCP 8080 в сетевых правилах ВМ адресом проверяющего. У учебного HTTP API нет авторизации. Порт gRPC не публикуется, PostgreSQL и Redis привязаны к localhost.
-
-```sh
-ssh user@VM_IP
-cd ~/TaskGo
-docker compose version
-make --version
-goose -version
+```bash
+test ! -e .env || exit 1
+umask 077
+DBPASS=$(openssl rand -hex 24)
+sed -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
+    -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$DBPASS/" \
+    -e "s/postgres:postgres@/postgres:$DBPASS@/" .env.example > .env
+echo 'PUBLIC_HOST=api.example.org' >> .env
 ```
 
-При первом запуске создайте файл настроек.
+3. Запустите Compose с дополнительным файлом. Caddy получает сертификат для PUBLIC_HOST и пересылает запросы в Gateway. Данные сертификата сохраняются в томе caddydata.
 
-```sh
-cp .env.example .env
-chmod 600 .env
+```bash
+export COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml
+docker compose config -q
+docker compose up -d --wait --build
+docker compose ps -a
+docker compose logs https migrate
+curl -fsS https://api.example.org/ping
 ```
 
-Задайте собственный пароль PostgreSQL в `POSTGRES_PASSWORD` и обновите `DATABASE_URL` для Goose. Убедитесь, что `LEDGER_ADDR=ledger:50051` и `USE_COMPOSE_DB=1`. При повторном запуске сохраните существующий файл.
+4. Проверьте с другой машины запросы из [README](../README.md) с API=https://api.example.org. Затем [подключите таблицу](../sheets/README.md). Для остановки выполните `docker compose down` с тем же COMPOSE_FILE.
 
-## Запуск и проверка
-
-```sh
-make migrate-up
-make compose-up
-docker compose ps
-docker compose logs --tail 20 ledger gateway
-curl -i http://localhost:8080/ping
-```
-
-С разрешённого внешнего адреса замените VM_IP на адрес машины.
-
-```sh
-curl -i http://VM_IP:8080/ping
-curl -i http://VM_IP:8080/api/transactions
-```
-
-Ожидается HTTP 200 и ответы `"pong"` и `[]` для новой базы. Для остановки на ВМ выполните `make compose-down` в корне проекта. Том PostgreSQL сохранится.
+Для учебного показа используйте вымышленные данные. Регистрация открытая. Перед длительной публикацией настройте ограничение частоты запросов, резервное копирование и контроль доступа к ВМ.

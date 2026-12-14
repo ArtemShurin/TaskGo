@@ -6,6 +6,9 @@ import "google/protobuf/empty.proto";
 option go_package = "ledger/v1;ledgerv1";
 
 service LedgerService {
+  rpc HistoryPage(HistoryRequest) returns (HistoryResponse);
+  rpc ImportCSV(CSVFile) returns (ImportTransactionsResponse);
+  rpc ExportCSV(google.protobuf.Empty) returns (CSVFile);
   rpc Ping(google.protobuf.Empty) returns (google.protobuf.Empty);
   rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
   rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
@@ -14,6 +17,20 @@ service LedgerService {
   rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
   rpc ImportTransactions(ImportTransactionsRequest) returns (ImportTransactionsResponse);
 }
+
+message HistoryRequest {
+  string before_date = 1;
+  int64 before_id = 2;
+  bool csv = 3;
+}
+message HistoryResponse {
+  repeated Transaction transactions = 1;
+  bytes csv = 2;
+  string next_date = 3;
+  int64 next_id = 4;
+}
+
+message CSVFile { bytes data = 1; }
 
 message Transaction {
   int64 id = 1;
@@ -24,6 +41,7 @@ message Transaction {
 }
 
 message CreateTransactionRequest {
+  string amount_decimal = 5;
   double amount = 1;
   string category = 2;
   string description = 3;
@@ -37,6 +55,7 @@ message Budget {
 }
 
 message CreateBudgetRequest {
+  string limit_decimal = 3;
   string category = 1;
   double limit = 2;
 }
@@ -57,6 +76,8 @@ message ReportSummaryRequest {
 message CategoryTotal {
   string category = 1;
   double total = 2;
+  optional double budget_limit = 3;
+  optional double budget_percent = 4;
 }
 
 message ReportSummaryResponse {

@@ -4,3 +4,4 @@
 cover.html
 .env
 /bin/
+*.xlsx.inspect.ndjson

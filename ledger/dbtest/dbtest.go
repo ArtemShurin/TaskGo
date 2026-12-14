@@ -33,6 +33,9 @@ func Setup(t testing.TB) *sql.DB {
 
 	once.Do(func() { setupErr = connect() })
 	if setupErr != nil {
+		if os.Getenv("TEST_STRICT") == "1" || os.Getenv("TEST_DATABASE_URL") != "" {
+			t.Fatal(setupErr)
+		}
 		t.Skipf("test database is not available: %v", setupErr)
 	}
 	return testDB
@@ -53,10 +56,10 @@ func Reset(t testing.TB, client *cache.Store) {
 	}
 	if client != nil {
 		ctx := context.Background()
-		if err := client.Delete(ctx, service.BudgetsCacheKey); err != nil {
+		if err := client.DeleteByPattern(ctx, "user:*:"+service.BudgetsCacheKey); err != nil {
 			t.Fatal(err)
 		}
-		if err := client.DeleteByPattern(ctx, "report:summary:*"); err != nil {
+		if err := client.DeleteByPattern(ctx, "user:*:report:summary:*"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,11 +77,17 @@ func SetupCache(t testing.TB) *cache.Store {
 		if err != nil {
 			t.Fatalf("invalid TEST_REDIS_DB %q", v)
 		}
+		if n != 14 && n != 15 {
+			t.Fatal("use dedicated test Redis DB 14 or 15")
+		}
 		cfg.DB = n
 	}
 
 	client, err := cache.Connect(context.Background(), cfg)
 	if err != nil {
+		if os.Getenv("TEST_STRICT") == "1" || os.Getenv("TEST_REDIS_ADDR") != "" {
+			t.Fatal(err)
+		}
 		t.Skipf("test redis is not available: %v", err)
 	}
 	if err := client.FlushDB(context.Background()).Err(); err != nil {
@@ -107,6 +116,11 @@ func connect() error {
 		return err
 	}
 
+	var name string
+	if err := conn.QueryRow("SELECT current_database()").Scan(&name); err != nil || !(strings.HasSuffix(name, "_test") || strings.HasSuffix(name, "_test_race")) {
+		conn.Close()
+		return fmt.Errorf("unsafe test database")
+	}
 	goose.SetBaseFS(migrations.FS)
 	goose.SetLogger(goose.NopLogger())
 	if err := goose.SetDialect("postgres"); err != nil {
@@ -125,8 +139,8 @@ func ensureDatabase(dsn string) error {
 		return fmt.Errorf("parse TEST_DATABASE_URL: %w", err)
 	}
 	name := strings.TrimPrefix(u.Path, "/")
-	if name == "" {
-		return fmt.Errorf("TEST_DATABASE_URL has no database name")
+	if !(strings.HasSuffix(name, "_test") || strings.HasSuffix(name, "_test_race")) || u.Query().Has("dbname") {
+		return fmt.Errorf("use a dedicated database ending in _test or _test_race")
 	}
 
 	admin := *u

@@ -15,7 +15,7 @@ const bulkURL = "/api/transactions/bulk"
 
 func TestBulkImport(t *testing.T) {
 	svc := testClient(t, false)
-	if _, err := svc.SetBudget(t.Context(), &pb.CreateBudgetRequest{Category: "food", Limit: 50}); err != nil {
+	if _, err := svc.SetBudget(userContext(t), &pb.CreateBudgetRequest{Category: "food", Limit: 50}); err != nil {
 		t.Fatal(err)
 	}
 	rec := doRequest(t, svc, http.MethodPost, bulkURL+"?workers=4", `[
@@ -30,7 +30,7 @@ func TestBulkImport(t *testing.T) {
 	if got.Accepted != 2 || got.Rejected != 2 || len(got.Errors) != 2 || got.Errors[0].Index != 1 || got.Errors[0].Error != "transaction amount must be positive (at least 0.01)" || got.Errors[1] != (importErrorResponse{2, "budget exceeded"}) {
 		t.Fatal(rec.Body.String())
 	}
-	list, err := svc.ListTransactions(t.Context(), &emptypb.Empty{})
+	list, err := svc.ListTransactions(userContext(t), &emptypb.Empty{})
 	if err != nil || len(list.Transactions) != 2 || list.Transactions[1].Description != "lunch" {
 		t.Fatalf("list=%+v err=%v", list, err)
 	}

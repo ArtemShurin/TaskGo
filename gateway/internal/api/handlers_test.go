@@ -93,7 +93,7 @@ func TestBudgetsAPI(t *testing.T) {
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if budgets, err := svc.ListBudgets(t.Context(), &emptypb.Empty{}); err != nil || len(budgets.Budgets) != 0 {
+				if budgets, err := svc.ListBudgets(userContext(t), &emptypb.Empty{}); err != nil || len(budgets.Budgets) != 0 {
 					t.Fatalf("invalid budget was saved: got %+v, err %v", budgets, err)
 				}
 			})
@@ -184,7 +184,7 @@ func TestTransactionsAPI(t *testing.T) {
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if transactions, err := svc.ListTransactions(t.Context(), &emptypb.Empty{}); err != nil || len(transactions.Transactions) != 0 {
+				if transactions, err := svc.ListTransactions(userContext(t), &emptypb.Empty{}); err != nil || len(transactions.Transactions) != 0 {
 					t.Fatalf("invalid transaction was saved: got %+v, err %v", transactions, err)
 				}
 			})
@@ -235,8 +235,8 @@ func TestReportsAPI(t *testing.T) {
 
 		second := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, second, http.StatusOK)
-		if first.Body.String() != second.Body.String() {
-			t.Fatalf("second response must come from cache:\nfirst:  %s\nsecond: %s", first.Body.String(), second.Body.String())
+		if first.Body.String() == second.Body.String() {
+			t.Fatalf("new expense must invalidate cached report:\nfirst:  %s\nsecond: %s", first.Body.String(), second.Body.String())
 		}
 	})
 
@@ -285,7 +285,8 @@ func doRequest(t *testing.T, svc pb.LedgerServiceClient, method, path, body stri
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewRouter(svc).ServeHTTP(rec, req)
+	req.Header.Set("Authorization", "Bearer "+testToken(t))
+	NewRouter(svc, nil, testKey, DefaultTimeout).ServeHTTP(rec, req)
 
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Fatalf("%s %s: got Content-Type %q, want %q", method, path, ct, "application/json; charset=utf-8")

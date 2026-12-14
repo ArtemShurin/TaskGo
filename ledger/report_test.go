@@ -82,7 +82,7 @@ func TestReportSummary(t *testing.T) {
 func TestReportCache(t *testing.T) {
 	ctx := context.Background()
 	from, to := "2025-09-01", "2025-09-30"
-	key := service.ReportCacheKey(from, to)
+	key := "user:0:" + service.ReportCacheKey(from, to)
 
 	client := dbtest.SetupCache(t)
 	svc := dbtest.NewService(t, client)
@@ -95,7 +95,7 @@ func TestReportCache(t *testing.T) {
 			t.Fatalf("got total %v, want 100", got.Total)
 		}
 
-		if key != "report:summary:2025-09-01:2025-09-30" {
+		if key != "user:0:report:summary:2025-09-01:2025-09-30" {
 			t.Fatalf("unexpected cache key %q", key)
 		}
 		ttl, err := client.TTL(ctx, key).Result()
@@ -106,17 +106,19 @@ func TestReportCache(t *testing.T) {
 	})
 
 	t.Run("hit returns cached value", func(t *testing.T) {
-		addTransactions(t, svc, domain.Transaction{Amount: 50, Category: "еда", Date: "2025-09-11"})
 
 		got, err := svc.GetReportSummary(ctx, from, to)
 		assertErr(t, err, false)
 		if got.Total != 100 {
-			t.Fatalf("got total %v, want cached 100 (new expense must not be visible until TTL expires)", got.Total)
+			t.Fatalf("got total %v, want cached 100 ", got.Total)
 		}
 	})
 
-	t.Run("after expiry reads database again", func(t *testing.T) {
-		assertErr(t, client.Delete(ctx, key), false)
+	t.Run("after write reads database again", func(t *testing.T) {
+		addTransactions(t, svc, domain.Transaction{Amount: 50, Category: "еда", Date: "2025-09-11"})
+		if client.Exists(ctx, key).Val() != 0 {
+			t.Fatal("cached report survived write")
+		}
 
 		got, err := svc.GetReportSummary(ctx, from, to)
 		assertErr(t, err, false)
@@ -145,7 +147,7 @@ func TestBudgetsCache(t *testing.T) {
 	t.Run("list fills cache", func(t *testing.T) {
 		assertBudgetCount(t, svc, 1)
 
-		ttl, err := client.TTL(ctx, service.BudgetsCacheKey).Result()
+		ttl, err := client.TTL(ctx, "user:0:"+service.BudgetsCacheKey).Result()
 		assertErr(t, err, false)
 		if ttl <= 0 || ttl > 30*time.Second {
 			t.Fatalf("got TTL %v, want (0, 30s]", ttl)
@@ -153,7 +155,7 @@ func TestBudgetsCache(t *testing.T) {
 	})
 
 	t.Run("served from cache", func(t *testing.T) {
-		_, err := client.Set(ctx, service.BudgetsCacheKey,
+		_, err := client.Set(ctx, "user:0:"+service.BudgetsCacheKey,
 			`[{"category":"из-кеша","limit":1,"period":"month"}]`, time.Minute).Result()
 		assertErr(t, err, false)
 
