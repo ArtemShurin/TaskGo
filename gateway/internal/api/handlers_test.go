@@ -1,18 +1,26 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"ledger/app"
-	"ledger/dbtest"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+type pingClient struct{ pb.LedgerServiceClient }
+
+func (pingClient) Ping(context.Context, *emptypb.Empty, ...grpc.CallOption) (*emptypb.Empty, error) {
+	return &emptypb.Empty{}, nil
+}
+
 func TestPing(t *testing.T) {
-	rec := doRequest(t, nil, http.MethodGet, "/ping", "")
+	rec := doRequest(t, pingClient{}, http.MethodGet, "/ping", "")
 	assertStatus(t, rec, http.StatusOK)
 
 	var body string
@@ -24,7 +32,7 @@ func TestPing(t *testing.T) {
 
 func TestBudgetsAPI(t *testing.T) {
 	t.Run("flow", func(t *testing.T) {
-		svc := dbtest.NewService(t, nil)
+		svc := testClient(t, false)
 
 		t.Run("empty list", func(t *testing.T) {
 			rec := doRequest(t, svc, http.MethodGet, "/api/budgets", "")
@@ -79,13 +87,13 @@ func TestBudgetsAPI(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				svc := dbtest.NewService(t, nil)
+				svc := testClient(t, false)
 
 				rec := doRequest(t, svc, http.MethodPost, "/api/budgets", tc.body)
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if budgets, err := svc.ListBudgets(t.Context()); err != nil || len(budgets) != 0 {
+				if budgets, err := svc.ListBudgets(t.Context(), &emptypb.Empty{}); err != nil || len(budgets.Budgets) != 0 {
 					t.Fatalf("invalid budget was saved: got %+v, err %v", budgets, err)
 				}
 			})
@@ -95,7 +103,7 @@ func TestBudgetsAPI(t *testing.T) {
 
 func TestTransactionsAPI(t *testing.T) {
 	t.Run("flow", func(t *testing.T) {
-		svc := dbtest.NewService(t, nil)
+		svc := testClient(t, false)
 
 		t.Run("empty list", func(t *testing.T) {
 			rec := doRequest(t, svc, http.MethodGet, "/api/transactions", "")
@@ -170,13 +178,13 @@ func TestTransactionsAPI(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				svc := dbtest.NewService(t, nil)
+				svc := testClient(t, false)
 
 				rec := doRequest(t, svc, http.MethodPost, "/api/transactions", tc.body)
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if transactions, err := svc.ListTransactions(t.Context()); err != nil || len(transactions) != 0 {
+				if transactions, err := svc.ListTransactions(t.Context(), &emptypb.Empty{}); err != nil || len(transactions.Transactions) != 0 {
 					t.Fatalf("invalid transaction was saved: got %+v, err %v", transactions, err)
 				}
 			})
@@ -188,7 +196,7 @@ func TestReportsAPI(t *testing.T) {
 	const summaryURL = "/api/reports/summary?from=2025-09-01&to=2025-09-30"
 
 	t.Run("ok", func(t *testing.T) {
-		svc := dbtest.NewService(t, nil)
+		svc := testClient(t, false)
 		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":450,"category":"еда","date":"2025-09-10"}`)
 		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":0.5,"category":"еда","date":"2025-09-30"}`)
 		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":300,"category":"такси","date":"2025-09-01"}`)
@@ -207,7 +215,7 @@ func TestReportsAPI(t *testing.T) {
 	})
 
 	t.Run("empty", func(t *testing.T) {
-		svc := dbtest.NewService(t, nil)
+		svc := testClient(t, false)
 
 		rec := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, rec, http.StatusOK)
@@ -217,7 +225,7 @@ func TestReportsAPI(t *testing.T) {
 	})
 
 	t.Run("cached", func(t *testing.T) {
-		svc := dbtest.NewService(t, dbtest.SetupCache(t))
+		svc := testClient(t, true)
 		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":100,"category":"еда","date":"2025-09-10"}`)
 
 		first := doRequest(t, svc, http.MethodGet, summaryURL, "")
@@ -243,7 +251,7 @@ func TestReportsAPI(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := dbtest.NewService(t, nil)
+			svc := testClient(t, false)
 
 			rec := doRequest(t, svc, http.MethodGet, tc.url, "")
 			assertStatus(t, rec, http.StatusBadRequest)
@@ -272,7 +280,7 @@ func TestRouting(t *testing.T) {
 	})
 }
 
-func doRequest(t *testing.T, svc app.Service, method, path, body string) *httptest.ResponseRecorder {
+func doRequest(t *testing.T, svc pb.LedgerServiceClient, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

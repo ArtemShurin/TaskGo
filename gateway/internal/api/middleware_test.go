@@ -8,14 +8,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"ledger/app"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
 )
 
-type slowService struct{ app.Service }
+type slowService struct{ pb.LedgerServiceClient }
 
-func (slowService) GetReportSummary(ctx context.Context, from, to string) (app.ReportSummary, error) {
+func (slowService) GetReportSummary(ctx context.Context, in *pb.ReportSummaryRequest, opts ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
 	<-ctx.Done()
-	return app.ReportSummary{}, ctx.Err()
+	return nil, ctx.Err()
 }
 
 func TestReportDeadline(t *testing.T) {

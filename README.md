@@ -1,76 +1,93 @@
 # TaskGo
 
-Два Go-модуля для учёта расходов и бюджетов.
+Сервис учёта расходов и бюджетов. [Gateway](gateway/README.md) принимает HTTP-запросы и передаёт их по gRPC в [Ledger](ledger/README.md). Ledger проверяет лимиты, сохраняет расходы и строит отчёты. У каждого процесса свой модуль Go и свой Dockerfile.
 
-- **[Ledger](ledger/README.md)** содержит модели, бизнес-правила, реализацию хранения в PostgreSQL, кеш Redis и демонстрационную программу.
-- **[Gateway](gateway/README.md)** предоставляет HTTP API на порту 8080. Модуль подключает Ledger через `replace ledger => ../ledger`.
-
-```
-HTTP → Gateway → app.Service → интерфейсы domain → repository/pg → PostgreSQL
-                        └──→ интерфейс Cache → Redis
+```text
+curl → Gateway :8080 → gRPC → Ledger :50051 → PostgreSQL :5432
+                                           → Redis :6379
 ```
 
-При старте Gateway вызывает `app.Open(ctx)`, регистрирует `defer closeFn()` и передаёт сервис в `api.NewRouterWithTimeout(svc, timeout)`. Сервис работает внутри процесса Gateway. PostgreSQL обязателен, Redis опционален. Миграции выполняются отдельно.
+Контракт находится в [ledger.proto](proto/ledger/v1/ledger.proto). В Gateway нет подключения к базе, клиенту Redis или модулю Ledger. Срок обработки запроса передаётся через gRPC до SQL-запросов.
 
 ## Запуск через Docker Compose
 
-Команды выполняются из корня TaskGo. Нужны Docker с Compose v2 и утилита Goose на хосте. Если Goose ещё не установлен, выполните `go install github.com/pressly/goose/v3/cmd/goose@v3.29.0` и добавьте каталог бинарных файлов Go в PATH.
+Нужны Docker с Compose v2, GNU Make и Goose. Для установки Goose через Go используйте `go install github.com/pressly/goose/v3/cmd/goose@v3.29.0`. Убедитесь, что каталог бинарных файлов Go есть в PATH. Команды запускаются из корня TaskGo. Для готового стенда генерация protobuf не требуется.
 
-Корневой `docker-compose.yml` запускает PostgreSQL, Redis и Gateway. Ledger подключён как библиотека. Для локальной разработки с `go run` оставлен [отдельный Compose](ledger/docker-compose.yml). Не запускайте оба варианта одновременно, они используют порты 5432 и 6379 и разные тома PostgreSQL.
+При первом запуске скопируйте шаблон в `.env` и проверьте настройки. В PowerShell используйте `Copy-Item .env.example .env`. В Git Bash или Linux выполните следующую последовательность.
 
-### 1. Запуск базы
+```sh
+cp .env.example .env
+make migrate-up
+make compose-up
+docker compose ps
+curl http://localhost:8080/ping
+curl http://localhost:8080/api/transactions
+```
+
+С настройками из шаблона `make migrate-up` сначала запускает PostgreSQL и ждёт статуса `healthy`. Goose применяет миграции с хоста. После этого `make compose-up` собирает образы и поднимает четыре контейнера. На новой базе ответы равны `"pong"` и `[]`. Старт приложений не загружает демонстрационные данные.
+
+Для пошаговой проверки вместо двух команд Make выполните
 
 ```sh
 docker compose up -d --wait db
-docker compose ps
-```
-
-Дождитесь статуса `healthy` у `db`. Флаг `--wait` делает это автоматически.
-
-### 2. Миграции до запуска Gateway
-
-В PowerShell выполните
-
-```powershell
-$env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
-goose -dir ./ledger/migrations postgres $env:DATABASE_URL up
-goose -dir ./ledger/migrations postgres $env:DATABASE_URL status
-```
-
-В Git Bash используйте
-
-```sh
-export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" status
-```
-
-Goose подключается с хоста через опубликованный порт 5432. Обе миграции должны иметь дату применения. Повторите этот шаг при добавлении миграций. Проверка готовности PostgreSQL не проверяет наличие таблиц.
-
-### 3. Сборка и запуск Gateway
-
-```sh
+make migrate-up USE_COMPOSE_DB=0
+docker compose up -d --build ledger
+docker compose logs ledger
 docker compose up -d --build --wait gateway
-docker compose ps
 docker compose logs gateway
-curl http://localhost:8080/ping
 docker compose exec -T gateway wget -qO- http://127.0.0.1:8080/ping
 ```
 
-Compose запускает Redis и ждёт готовности `db`. В `docker compose ps` у всех трёх сервисов ожидается `healthy`. Обе проверки возвращают `"pong"`. Внутри Gateway проверка выполняется каждые 5 секунд. При повторном запуске без изменений кода достаточно `docker compose up -d gateway`.
+В логах ожидаются `Ledger gRPC listening on 0.0.0.0:50051` и `connected to Ledger gRPC at ledger:50051`. Проверка Gateway обращается к Ledger через RPC Ping. В Compose порт 50051 доступен только внутри сети. Порты базы и кеша привязаны к 127.0.0.1.
 
-### Переменные окружения
+## Настройки
 
-| Сервис | Переменные | Значения для локального запуска |
+Значения для разработки приведены в [.env.example](.env.example). Файл `.env` исключён из Git. Используйте простые строки `NAME=value` без кавычек, чтобы их одинаково читали Make и Compose.
+
+| Переменная | Значение по умолчанию | Назначение |
 |---|---|---|
-| db | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `postgres`, `cashapp` |
-| gateway | `DATABASE_URL` | `postgres://postgres:postgres@db:5432/cashapp?sslmode=disable` |
-| gateway | `REDIS_ADDR`, `REDIS_DB` | `redis:6379`, `0` |
-| gateway | `REQUEST_TIMEOUT` | `2s` по умолчанию, можно изменить в окружении перед запуском Compose |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `postgres`, `cashapp` | Инициализация нового тома PostgreSQL и подключение Ledger |
+| `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable` | Goose на хосте и локальный процесс Ledger |
+| `USE_COMPOSE_DB` | `1` в шаблоне | При `0` команда migrate-up использует уже запущенную БД |
+| `DB_PORT`, `REDIS_PORT` | `5432`, `6379` | Порты на хосте |
+| `REDIS_DB` | `0` | Номер базы кеша Ledger |
+| `LEDGER_PORT` | `50051` | Порт сервера gRPC |
+| `LEDGER_ADDR` | `ledger:50051` в Compose, `localhost:50051` локально | Адрес для Gateway |
+| `GATEWAY_PORT` | `8080` | Порт HTTP внутри и снаружи контейнера |
+| `REQUEST_TIMEOUT` | `2s` | Общий срок обработки HTTP и RPC |
 
-Значения заданы в Compose. Внутренние имена `db` и `redis` доступны в сети проекта. При смене реквизитов базы согласуйте настройки PostgreSQL, Gateway и строку для Goose. PostgreSQL использует переменные инициализации при создании пустого тома.
+Compose формирует `DATABASE_URL` внутри Ledger из `POSTGRES_*` с адресом `db:5432`, а `REDIS_ADDR` равен `redis:6379`. При изменении реквизитов или порта хоста обновите также строку для Goose. Для нового пароля подойдёт случайная строка из букв и цифр. При изменении `LEDGER_PORT` укажите тот же порт в `LEDGER_ADDR`.
 
-### Проверка API
+## Makefile
+
+| Команда | Действие |
+|---|---|
+| `make build` | Сборка обоих бинарных файлов в `bin/` с Go 1.27 |
+| `make test` | Последовательная проверка Ledger и Gateway |
+| `make migrate-up` | Применение миграций Goose |
+| `make migrate-down` | Откат одной миграции на запущенной базе. Может удалить таблицу с данными |
+| `make compose-up` | Сборка и запуск после миграций |
+| `make compose-down` | Остановка и удаление контейнеров с сохранением тома `pgdata` |
+| `make logs` | Поток логов Gateway, Ledger и PostgreSQL. Выход по Ctrl+C |
+| `make proto` | Генерация клиента и сервера в каждом модуле |
+
+## Генерация protobuf
+
+Установите `protoc` с каталогом стандартных .proto, включая `google/protobuf/empty.proto`. Для воспроизводимой генерации использованы protoc 31.1 и следующие версии плагинов.
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+make proto
+```
+
+Команда использует `-I proto` и `paths=source_relative`. После изменения схемы обновите обе копии в `ledger/ledger/v1` и `gateway/ledger/v1`. Каждый процесс импортирует только свою копию.
+
+## Локальный запуск без контейнеров приложений
+
+Остановите прежний стенд командой `make compose-down`. С настройками из шаблона выполните `make migrate-up`, `docker compose up -d --wait redis` и `make build`. В двух терминалах запустите сначала `./bin/ledger`, затем `./bin/gateway` (в Windows с расширением `.exe`). При локальном запуске программы читают окружение процесса. Значения из `.env` автоматически загружают только Make и Compose. Для локального клиента используйте `localhost:50051`.
+
+## Проверка API
 
 Пример для Git Bash на пустой базе. Повторные POST-запросы добавляют новые расходы.
 
@@ -86,31 +103,7 @@ curl -i "$api/reports/summary?from=2025-03-01&to=2025-03-31"
 
 Ожидаются два ответа `201` для бюджета и одиночной траты, `200` для импорта и всех GET-запросов. Импорт принимает две записи. Итог за март равен 150, из них 130 по категории `food` и 20 по `bus`.
 
-### Сборка образов отдельно
-
-Оба Dockerfile используют контекст корня репозитория. Так сборщик Gateway видит модуль `../ledger`. На первом этапе Go 1.27 загружает зависимости и собирает бинарный файл с `CGO_ENABLED=0` и `-ldflags="-s -w"`. На втором этапе приложение запускается в Alpine от непривилегированного пользователя.
-
-```sh
-docker build -f gateway/Dockerfile -t taskgo-gateway:local .
-docker build -f ledger/Dockerfile -t taskgo-ledger:local .
-```
-
-Для отдельного запуска образа Gateway после шагов 1 и 2 остановите сервис Gateway, если он занимает порт 8080. Пример для Git Bash получает имя сети от контейнера базы.
-
-```sh
-docker compose stop gateway
-docker compose up -d --wait redis
-network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(docker compose ps -q db)")
-docker run --rm -d --name taskgo-manual --network "$network" -p 8080:8080 \
-  -e DATABASE_URL='postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
-  -e REDIS_ADDR=redis:6379 taskgo-gateway:local
-curl --retry 5 --retry-connrefused http://localhost:8080/ping
-docker stop taskgo-manual
-```
-
-### Остановка
-
-`docker compose stop` останавливает сервисы, а `docker compose down` удаляет контейнеры и сеть. Именованный том `pgdata` сохраняет бюджеты, траты и историю миграций. Не добавляйте `-v`, если данные нужны.
+Для отдельных сборок Docker из корня выполните `docker build -t taskgo-ledger ./ledger` и `docker build -t taskgo-gateway ./gateway`. [Чек-лист для подготовленной виртуальной машины](gateway/README_DEPLOY.md).
 
 ## Пакетный импорт
 

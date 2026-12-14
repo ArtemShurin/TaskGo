@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"gateway/internal/api"
-	"ledger/app"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func main() {
@@ -27,14 +30,28 @@ func run() error {
 		}
 		timeout = value
 	}
-	ctx := context.Background()
-	svc, closeFn, err := app.Open(ctx)
+	target := os.Getenv("LEDGER_ADDR")
+	if target == "" {
+		target = "localhost:50051"
+	}
+	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return err
 	}
-	defer closeFn()
-
-	addr := ":8080"
+	defer conn.Close()
+	svc := pb.NewLedgerServiceClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_, err = svc.Ping(ctx, &emptypb.Empty{}, grpc.WaitForReady(true))
+	cancel()
+	if err != nil {
+		return fmt.Errorf("Ledger %s: %w", target, err)
+	}
+	log.Printf("connected to Ledger gRPC at %s", target)
+	port := os.Getenv("GATEWAY_PORT")
+	if port == "" {
+		port = "8080"
+	}
+	addr := ":" + port
 	log.Printf("Gateway service started on %s (timeout %s)", addr, timeout)
 	return http.ListenAndServe(addr, api.NewRouterWithTimeout(svc, timeout))
 }

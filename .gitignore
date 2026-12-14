@@ -2,3 +2,5 @@
 *.test
 *.out
 cover.html
+.env
+/bin/

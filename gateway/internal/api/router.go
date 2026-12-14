@@ -4,20 +4,20 @@ import (
 	"net/http"
 	"time"
 
-	"ledger/app"
+	pb "gateway/ledger/v1"
 )
 
-type handlers struct{ svc app.Service }
+type handlers struct{ svc pb.LedgerServiceClient }
 
-func NewRouter(svc app.Service) http.Handler {
+func NewRouter(svc pb.LedgerServiceClient) http.Handler {
 	return NewRouterWithTimeout(svc, DefaultTimeout)
 }
 
-func NewRouterWithTimeout(svc app.Service, timeout time.Duration) http.Handler {
+func NewRouterWithTimeout(svc pb.LedgerServiceClient, timeout time.Duration) http.Handler {
 	h := handlers{svc: svc}
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /ping", pingHandler)
+	mux.HandleFunc("GET /ping", h.pingHandler)
 
 	mux.HandleFunc("POST /api/transactions", h.createTransactionHandler)
 	mux.HandleFunc("GET /api/transactions", h.listTransactionsHandler)

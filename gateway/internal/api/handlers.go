@@ -7,10 +7,17 @@ import (
 	"log"
 	"net/http"
 
-	"ledger/app"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-func pingHandler(w http.ResponseWriter, r *http.Request) {
+func (h handlers) pingHandler(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.svc.Ping(r.Context(), &emptypb.Empty{}); err != nil {
+		writeRPCError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, "pong")
 }
 
@@ -21,24 +28,11 @@ func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tx := req.ToDomain()
+	tx := req.ToProto()
 
 	created, err := h.svc.AddTransaction(r.Context(), tx)
-	if canceled(w, r, err) {
-		return
-	}
-	var validation *app.ValidationError
-	if errors.As(err, &validation) {
-		writeError(w, http.StatusBadRequest, validation.Error())
-		return
-	}
-	if errors.Is(err, app.ErrBudgetExceeded) {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
 	if err != nil {
-		log.Printf("failed to add transaction: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 
@@ -46,18 +40,14 @@ func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (h handlers) listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
-	transactions, err := h.svc.ListTransactions(r.Context())
-	if canceled(w, r, err) {
-		return
-	}
+	transactions, err := h.svc.ListTransactions(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("failed to list transactions: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 
-	resp := make([]TransactionResponse, 0, len(transactions))
-	for _, tx := range transactions {
+	resp := make([]TransactionResponse, 0, len(transactions.Transactions))
+	for _, tx := range transactions.Transactions {
 		resp = append(resp, NewTransactionResponse(tx))
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -70,39 +60,26 @@ func (h handlers) createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b := req.ToDomain()
+	b := req.ToProto()
 
-	err := h.svc.SetBudget(r.Context(), b)
-	if canceled(w, r, err) {
-		return
-	}
-	var validation *app.ValidationError
-	if errors.As(err, &validation) {
-		writeError(w, http.StatusBadRequest, validation.Error())
-		return
-	}
+	created, err := h.svc.SetBudget(r.Context(), b)
 	if err != nil {
-		log.Printf("failed to set budget: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, NewBudgetResponse(b))
+	writeJSON(w, http.StatusCreated, NewBudgetResponse(created))
 }
 
 func (h handlers) listBudgetsHandler(w http.ResponseWriter, r *http.Request) {
-	budgets, err := h.svc.ListBudgets(r.Context())
-	if canceled(w, r, err) {
-		return
-	}
+	budgets, err := h.svc.ListBudgets(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("failed to list budgets: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 
-	resp := make([]BudgetResponse, 0, len(budgets))
-	for _, b := range budgets {
+	resp := make([]BudgetResponse, 0, len(budgets.Budgets))
+	for _, b := range budgets.Budgets {
 		resp = append(resp, NewBudgetResponse(b))
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -116,17 +93,9 @@ func (h handlers) reportSummaryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := h.svc.GetReportSummary(r.Context(), from, to)
-	if canceled(w, r, err) {
-		return
-	}
-	if errors.Is(err, app.ErrInvalidPeriod) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	report, err := h.svc.GetReportSummary(r.Context(), &pb.ReportSummaryRequest{From: from, To: to})
 	if err != nil {
-		log.Printf("failed to build report: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 
@@ -152,10 +121,21 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, ErrorResponse{Error: msg})
 }
 
-func canceled(w http.ResponseWriter, r *http.Request, err error) bool {
+func writeRPCError(w http.ResponseWriter, r *http.Request, err error) {
+	st := status.Convert(err)
 	if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		writeTimeout(w)
-		return true
+		return
 	}
-	return false
+	switch st.Code() {
+	case codes.InvalidArgument:
+		writeError(w, http.StatusBadRequest, st.Message())
+	case codes.FailedPrecondition, codes.Aborted:
+		writeError(w, http.StatusConflict, st.Message())
+	case codes.DeadlineExceeded, codes.Canceled:
+		writeTimeout(w)
+	default:
+		log.Printf("Ledger RPC %s: %v", r.URL.Path, err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
 }

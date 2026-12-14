@@ -1,58 +1,27 @@
 # Gateway
 
-HTTP API на порту `8080`. Gateway подключает соседний модуль через
-`replace ledger => ../ledger` и использует публичный пакет `ledger/app`.
+HTTP-сервер на порту 8080. Gateway преобразует JSON в сообщения [ledger.v1](../proto/ledger/v1/ledger.proto) и вызывает Ledger по gRPC. Один клиент обслуживает все запросы. При старте Gateway ждёт успешного RPC Ping до 15 секунд и при ошибке завершает работу. После установления соединения клиент поддерживает переподключение.
 
-В `main.go` функция `run` получает сервис и передаёт его обработчикам.
+## Запуск
 
-```go
-svc, closeFn, err := app.Open(ctx)
-if err != nil {
-    return err
-}
-defer closeFn()
-return http.ListenAndServe(":8080", api.NewRouterWithTimeout(svc, timeout))
+Для Docker выполните [инструкции из корневого README](../README.md#запуск-через-docker-compose). В сети Compose адрес сервера равен `ledger:50051`. Отдельная сборка образа из корня — `docker build -t taskgo-gateway ./gateway`.
+
+Для запуска на хосте сначала запустите [Ledger](../ledger/README.md#3-запуск-ledger). В другом терминале из папки `gateway` выполните
+
+```sh
+LEDGER_ADDR=localhost:50051 GATEWAY_PORT=8080 REQUEST_TIMEOUT=2s go run .
 ```
 
-Обработчики передают `r.Context()` в методы `app.Service`, преобразуют DTO и сопоставляют ошибки сервиса с HTTP-статусами. Подключениями и сборкой зависимостей занимается Ledger.
+Эти значения используются по умолчанию. В PowerShell достаточно `go run .`. Gateway не требует реквизитов PostgreSQL или Redis. При обновлении контракта выполните `make proto` из корня.
 
-## Запуск в Docker
+| gRPC | HTTP |
+|---|---|
+| InvalidArgument | 400 |
+| FailedPrecondition, Aborted | 409 |
+| DeadlineExceeded, Canceled | 504 |
+| Internal, Unavailable и другие ошибки | 500 |
 
-Из корня TaskGo следуйте [инструкции по Compose](../README.md#запуск-через-docker-compose). После запуска базы и применения миграций Goose выполните `docker compose up -d --build --wait gateway`. Проверьте `docker compose ps` и `curl http://localhost:8080/ping`. Внутри сети Gateway обращается к `db:5432` и `redis:6379`. Остановка из корня проекта — `docker compose down`.
-
-## Локальный запуск без контейнера Gateway
-
-Этот вариант использует отдельный Compose для инфраструктуры. Остановите корневой Compose перед запуском.
-
-Из папки `gateway` запустите PostgreSQL и Redis, затем примените миграции PostgreSQL
-(см. [ledger/README.md](../ledger/README.md)):
-
-```
-docker compose -f ../ledger/docker-compose.yml up -d --wait
-export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
-goose -dir ../ledger/migrations postgres "$DATABASE_URL" up
-```
-
-Запуск Gateway:
-
-```
-export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
-export REDIS_ADDR=localhost:6379 REDIS_DB=0
-go run .
-```
-
-Переменные окружения те же, что у Ledger: `DATABASE_URL` (или `DB_HOST`,
-`DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME`), `REDIS_ADDR`, `REDIS_DB`,
-`REDIS_PASSWORD`. Лог при старте:
-
-```
-connected to database postgres://postgres:xxxxx@localhost:5432/cashapp?sslmode=disable
-connected to redis localhost:6379 (db 0)
-Gateway service started on :8080 (timeout 2s)
-```
-
-Без PostgreSQL Gateway завершается с понятной ошибкой. Без Redis он
-работает, но отчёт каждый раз считается в базе.
+Если при нарушении связи раньше истекает срок HTTP-запроса, клиент получает 504. Проверка `/ping` тоже обращается к Ledger.
 
 ## Таймауты запросов
 
@@ -183,7 +152,7 @@ curl -w "\n%{time_total}s\n" "http://localhost:8080/api/reports/summary?from=202
 {"from":"2025-09-01","to":"2025-09-30","total":700,"by_category":[{"category":"спорт","total":700}]}
 ```
 
-а в логе Gateway видно, что первый запрос посчитан в базе, а второй взят из
+а в логе Ledger видно, что первый запрос посчитан в базе, а второй взят из
 Redis:
 
 ```
@@ -207,15 +176,14 @@ Gateway и снова выполните `GET /api/transactions` и `GET /api/bu
 напрямую:
 
 ```
-docker exec ledger-postgres psql -U postgres -d cashapp -c "SELECT * FROM budgets" -c "SELECT * FROM expenses"
+docker compose exec db psql -U postgres -d cashapp -c "SELECT * FROM budgets" -c "SELECT * FROM expenses"
 ```
 
 ## Структура
 
 `internal/api`:
 
-- `dto.go` — DTO запросов и ответов и функции преобразования в доменные
-  модели из `ledger/app`;
+- `dto.go` — DTO запросов и ответов и функции преобразования в сообщения из `gateway/ledger/v1` и обратно;
 - `bulk.go` — пакетный импорт и преобразование ошибок по элементам в JSON;
 - `handlers.go` — обработчики и запись JSON-ответов;
 - `middleware.go` — таймаут, логирование запросов и заголовок `Content-Type`;
@@ -226,6 +194,8 @@ docker exec ledger-postgres psql -U postgres -d cashapp -c "SELECT * FROM budget
 ```
 go test ./... -v
 ```
+
+`internal/api/client_test.go` с помощью `go test -c` собирает отдельный тестовый процесс из соседнего модуля Ledger и открывает gRPC-соединение на случайном порту localhost. Для запуска интеграционных тестов нужны оба каталога проекта. Тестовые таблицы очищаются между сценариями.
 
 `internal/api/handlers_test.go` — интеграционные тесты через `httptest` на
 настоящих PostgreSQL (`cashapp_test`) и Redis (db `15`): все эндпоинты,

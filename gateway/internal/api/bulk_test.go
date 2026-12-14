@@ -6,15 +6,16 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"ledger/app"
-	"ledger/dbtest"
+	pb "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 const bulkURL = "/api/transactions/bulk"
 
 func TestBulkImport(t *testing.T) {
-	svc := dbtest.NewService(t, nil)
-	if err := svc.SetBudget(t.Context(), app.Budget{Category: "food", Limit: 50}); err != nil {
+	svc := testClient(t, false)
+	if _, err := svc.SetBudget(t.Context(), &pb.CreateBudgetRequest{Category: "food", Limit: 50}); err != nil {
 		t.Fatal(err)
 	}
 	rec := doRequest(t, svc, http.MethodPost, bulkURL+"?workers=4", `[
@@ -29,8 +30,8 @@ func TestBulkImport(t *testing.T) {
 	if got.Accepted != 2 || got.Rejected != 2 || len(got.Errors) != 2 || got.Errors[0].Index != 1 || got.Errors[0].Error != "transaction amount must be positive (at least 0.01)" || got.Errors[1] != (importErrorResponse{2, "budget exceeded"}) {
 		t.Fatal(rec.Body.String())
 	}
-	list, err := svc.ListTransactions(t.Context())
-	if err != nil || len(list) != 2 || list[1].Description != "lunch" {
+	list, err := svc.ListTransactions(t.Context(), &emptypb.Empty{})
+	if err != nil || len(list.Transactions) != 2 || list.Transactions[1].Description != "lunch" {
 		t.Fatalf("list=%+v err=%v", list, err)
 	}
 	empty := doRequest(t, svc, http.MethodPost, bulkURL, "[]")
@@ -51,14 +52,14 @@ func TestBulkInvalidRequests(t *testing.T) {
 	assertStatus(t, doRequest(t, nil, http.MethodGet, bulkURL, ""), 405)
 }
 
-type canceledImporter struct{ app.Service }
+type canceledImporter struct{ pb.LedgerServiceClient }
 
-func (canceledImporter) ImportTransactions(ctx context.Context, txs []app.Transaction, workers int) (app.ImportSummary, error) {
-	if workers != 4 {
+func (canceledImporter) ImportTransactions(ctx context.Context, in *pb.ImportTransactionsRequest, opts ...grpc.CallOption) (*pb.ImportTransactionsResponse, error) {
+	if in.Workers != 4 {
 		panic("unexpected default worker count")
 	}
 	<-ctx.Done()
-	return app.ImportSummary{Accepted: 1}, ctx.Err()
+	return nil, ctx.Err()
 }
 
 func TestBulkTimeout(t *testing.T) {

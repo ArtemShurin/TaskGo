@@ -2,11 +2,11 @@ services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: cashapp
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-cashapp}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,31 +18,41 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       timeout: 3s
       retries: 10
 
-  gateway:
-    build:
-      context: .
-      dockerfile: gateway/Dockerfile
+  ledger:
+    build: ./ledger
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/cashapp?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable
       REDIS_ADDR: redis:6379
-      REDIS_DB: "0"
-      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
-    ports:
-      - "8080:8080"
+      REDIS_DB: "${REDIS_DB:-0}"
+      LEDGER_PORT: "${LEDGER_PORT:-50051}"
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_started
+
+  gateway:
+    build: ./gateway
+    environment:
+      LEDGER_ADDR: ${LEDGER_ADDR:-ledger:50051}
+      GATEWAY_PORT: "${GATEWAY_PORT:-8080}"
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
+    ports:
+      - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
+    depends_on:
+      db:
+        condition: service_healthy
+      ledger:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ping"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$GATEWAY_PORT/ping"]
       interval: 5s
       timeout: 3s
       retries: 6

@@ -2,22 +2,22 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 
-	"ledger/app"
+	pb "gateway/ledger/v1"
 )
 
 const defaultWorkers = 4
+const maxWorkers = 64
 
 type importErrorResponse struct {
 	Index int    `json:"index"`
 	Error string `json:"error"`
 }
+
 type importResponse struct {
 	Accepted int64                 `json:"accepted"`
 	Rejected int64                 `json:"rejected"`
@@ -28,8 +28,8 @@ func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
 	workers := defaultWorkers
 	if values, ok := r.URL.Query()["workers"]; ok {
 		n, err := strconv.Atoi(values[0])
-		if len(values) != 1 || err != nil || n < 1 || n > app.MaxWorkers {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("workers must be an integer from 1 to %d", app.MaxWorkers))
+		if len(values) != 1 || err != nil || n < 1 || n > maxWorkers {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("workers must be an integer from 1 to %d", maxWorkers))
 			return
 		}
 		workers = n
@@ -42,33 +42,22 @@ func (h handlers) importTransactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	txs := make([]app.Transaction, len(batch))
+	txs := make([]*pb.CreateTransactionRequest, len(batch))
 	for i, item := range batch {
 		if r.Context().Err() != nil {
 			writeTimeout(w)
 			return
 		}
-		txs[i] = item.ToDomain()
+		txs[i] = item.ToProto()
 	}
-	summary, err := h.svc.ImportTransactions(r.Context(), txs, workers)
-	if canceled(w, r, err) {
-		return
-	}
+	summary, err := h.svc.ImportTransactions(r.Context(), &pb.ImportTransactionsRequest{Transactions: txs, Workers: int32(workers)})
 	if err != nil {
-		log.Printf("import transactions: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, r, err)
 		return
 	}
 	resp := importResponse{Accepted: summary.Accepted, Rejected: summary.Rejected, Errors: make([]importErrorResponse, len(summary.Errors))}
 	for i, item := range summary.Errors {
-		var validation *app.ValidationError
-		message := "internal server error"
-		if errors.As(item.Err, &validation) || errors.Is(item.Err, app.ErrBudgetExceeded) {
-			message = item.Err.Error()
-		} else {
-			log.Printf("import transaction at index %d: %v", item.Index, item.Err)
-		}
-		resp.Errors[i] = importErrorResponse{Index: item.Index, Error: message}
+		resp.Errors[i] = importErrorResponse{Index: int(item.Index), Error: item.Error}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -2,7 +2,7 @@
 
 Бизнес-логика учёта трат и бюджетов. Данные хранятся в **PostgreSQL**
 (таблицы `budgets` и `expenses`), а результаты отчёта и список бюджетов
-кешируются в **Redis** с коротким TTL. Gateway получает готовый сервис из публичного пакета `ledger/app`.
+кешируются в **Redis** с коротким TTL. Gateway вызывает Ledger по gRPC через контракт [ledger.v1](../proto/ledger/v1/ledger.proto).
 
 ## Структура
 
@@ -11,13 +11,15 @@
 | `internal/domain` | сущности, валидация, контракты BudgetRepository и ExpenseRepository |
 | `internal/repository/pg` | PostgreSQL, запросы и атомарная загрузка бюджетов |
 | `internal/service` | интерфейс Service, проверка лимита, построение отчёта, работа через интерфейсы репозиториев и кеша |
-| `app` | публичные типы и фабрика Open для Gateway и демонстрационной программы |
+| `app` | фабрика Open для Ledger и демонстрационной программы |
 | `db`                 | подключение к PostgreSQL, строка подключения из env, пул соединений |
 | `cache`              | клиент Redis (`go-redis/v9`), настройки из env, JSON-хелперы |
 | `migrations`         | SQL-миграции goose (встроены в код через `embed` для тестов) |
 | `dbtest`             | хелперы тестов: тестовая база `cashapp_test` и Redis db `15` |
 | `docker-compose.yml` | PostgreSQL 17 и Redis 7 для локальной разработки |
-| `main.go`            | демонстрационный запуск |
+| `internal/rpc` | gRPC-сервер и преобразование ошибок в статусы |
+| `ledger/v1` | локальный код, сгенерированный через make proto |
+| `main.go`, `demo.go` | запуск сервера или демонстрации |
 
 Фабрика `app.Open(ctx)` читает настройки из окружения и передаёт контекст в `PingContext`. Затем она подключает кеш, создаёт PostgreSQL-репозиторий, передаёт его в сервис через оба доменных интерфейса и возвращает `(Service, closeFn, error)`. Вызывающий код закрывает ресурсы через `defer closeFn()`. Миграции запускаются отдельно через goose.
 
@@ -46,7 +48,7 @@
 
 ## Docker
 
-В [корневом Compose](../README.md#запуск-через-docker-compose) Ledger работает как библиотека внутри Gateway. Отдельный образ демонстрационной программы собирается из корня TaskGo командой `docker build -f ledger/Dockerfile -t taskgo-ledger:local .`. В образ входят бинарный файл и `budgets.json`. Отдельного сервиса Ledger в Compose нет.
+В [корневом Compose](../README.md#запуск-через-docker-compose) процесс Ledger слушает `0.0.0.0:50051` в сети проекта. Сборка из корня TaskGo — `docker build -t taskgo-ledger ./ledger`. Переменная `LEDGER_PORT` задаёт порт сервера. Для генерации кода после изменения схемы выполните `make proto` из корня.
 
 Далее приведён вариант для локального запуска Ledger через `go run`. Он использует собственный том PostgreSQL. Сначала остановите корневой Compose, если он занимает порты базы и кеша.
 
@@ -114,7 +116,7 @@ goose -dir ./migrations postgres "$DATABASE_URL" down    # откатить по
 | `REDIS_DB`       | `0`          | номер логической базы Redis |
 | `REDIS_PASSWORD` | не задан     | пароль Redis |
 
-Запуск (из папки `ledger`, чтобы `budgets.json` нашёлся по относительному пути):
+Запуск сервера из папки `ledger`
 
 ```
 export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
@@ -127,12 +129,14 @@ go run .
 Ожидаемый лог при старте (пароль скрыт):
 
 ```
-Ledger service started
 connected to database postgres://postgres:xxxxx@localhost:5432/cashapp?sslmode=disable
 connected to redis localhost:6379 (db 0)
+Ledger gRPC listening on 0.0.0.0:50051
 ```
 
-Затем программа загружает бюджеты из `budgets.json` (повторный запуск их
+Методы AddTransaction, ListTransactions, SetBudget, ListBudgets, GetReportSummary и ImportTransactions передают контекст в сервис. Ping подтверждает доступность gRPC. Ошибки валидации получают статус InvalidArgument, превышение бюджета — FailedPrecondition, отмена и истечение срока — Canceled и DeadlineExceeded. Подробности внутренних ошибок остаются в логе Ledger, клиент получает Internal.
+
+Для демонстрации выполните `go run . demo` из папки `ledger`. Только в этом режиме программа загружает бюджеты из `budgets.json` (повторный запуск их
 просто обновляет), показывает валидацию через интерфейс `Validatable` и
 функцию `CheckValid` (в базу ничего не пишется), выводит бюджеты и траты из
 базы и дважды строит отчёт с 2025-01-01 по сегодня:

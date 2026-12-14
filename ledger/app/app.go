@@ -7,31 +7,11 @@ import (
 
 	"ledger/cache"
 	"ledger/db"
-	"ledger/internal/domain"
 	"ledger/internal/repository/pg"
 	"ledger/internal/service"
 )
 
-// Public types shared by the Ledger CLI and the separate Gateway module.
-type (
-	Service         = service.Service
-	ImportSummary   = service.ImportSummary
-	ImportError     = service.ImportError
-	Transaction     = domain.Transaction
-	Budget          = domain.Budget
-	ReportSummary   = domain.ReportSummary
-	ValidationError = service.ValidationError
-)
-
-const MaxWorkers = service.MaxWorkers
-const BudgetPeriod = service.BudgetPeriod
-
-var (
-	ErrBudgetExceeded = service.ErrBudgetExceeded
-	ErrInvalidPeriod  = service.ErrInvalidPeriod
-)
-
-func Open(ctx context.Context) (Service, func(), error) {
+func Open(ctx context.Context) (service.Service, func(), error) {
 	dsn := db.DSNFromEnv()
 	conn, err := db.Connect(ctx, dsn)
 	if err != nil {
