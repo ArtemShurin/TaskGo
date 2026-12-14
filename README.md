@@ -12,47 +12,105 @@ HTTP → Gateway → app.Service → интерфейсы domain → repository/
 
 При старте Gateway вызывает `app.Open(ctx)`, регистрирует `defer closeFn()` и передаёт сервис в `api.NewRouterWithTimeout(svc, timeout)`. Сервис работает внутри процесса Gateway. PostgreSQL обязателен, Redis опционален. Миграции выполняются отдельно.
 
-## Быстрый старт
+## Запуск через Docker Compose
 
-Команды для Git Bash из корня репозитория (в PowerShell переменные задаются
-через `$env:NAME = "..."`).
+Команды выполняются из корня TaskGo. Нужны Docker с Compose v2 и утилита Goose на хосте. Если Goose ещё не установлен, выполните `go install github.com/pressly/goose/v3/cmd/goose@v3.29.0` и добавьте каталог бинарных файлов Go в PATH.
 
-1. PostgreSQL и Redis в Docker:
+Корневой `docker-compose.yml` запускает PostgreSQL, Redis и Gateway. Ledger подключён как библиотека. Для локальной разработки с `go run` оставлен [отдельный Compose](ledger/docker-compose.yml). Не запускайте оба варианта одновременно, они используют порты 5432 и 6379 и разные тома PostgreSQL.
 
-   ```
-   docker compose -f ledger/docker-compose.yml up -d --wait
-   ```
+### 1. Запуск базы
 
-2. Переменные окружения:
+```sh
+docker compose up -d --wait db
+docker compose ps
+```
 
-   ```
-   export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
-   export REDIS_ADDR=localhost:6379 REDIS_DB=0
-   ```
+Дождитесь статуса `healthy` у `db`. Флаг `--wait` делает это автоматически.
 
-3. Миграции (goose: `go install github.com/pressly/goose/v3/cmd/goose@latest`):
+### 2. Миграции до запуска Gateway
 
-   ```
-   goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
-   ```
+В PowerShell выполните
 
-   Откатить последнюю: `goose -dir ./ledger/migrations postgres "$DATABASE_URL" down`.
+```powershell
+$env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
+goose -dir ./ledger/migrations postgres $env:DATABASE_URL up
+goose -dir ./ledger/migrations postgres $env:DATABASE_URL status
+```
 
-4. После успешного `goose up` можно запустить демо Ledger для загрузки бюджетов из JSON:
+В Git Bash используйте
 
-   ```
-   cd ledger && go run .
-   ```
+```sh
+export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
+goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
+goose -dir ./ledger/migrations postgres "$DATABASE_URL" status
+```
 
-5. Gateway из корня проекта и проверка из второго терминала:
+Goose подключается с хоста через опубликованный порт 5432. Обе миграции должны иметь дату применения. Повторите этот шаг при добавлении миграций. Проверка готовности PostgreSQL не проверяет наличие таблиц.
 
-   ```
-   cd gateway && go run .
-   curl http://localhost:8080/ping
-   ```
+### 3. Сборка и запуск Gateway
 
-Подробности, переменные окружения и примеры cURL (включая двойной запрос
-`GET /api/reports/summary` для проверки кеша) — в README сервисов.
+```sh
+docker compose up -d --build --wait gateway
+docker compose ps
+docker compose logs gateway
+curl http://localhost:8080/ping
+docker compose exec -T gateway wget -qO- http://127.0.0.1:8080/ping
+```
+
+Compose запускает Redis и ждёт готовности `db`. В `docker compose ps` у всех трёх сервисов ожидается `healthy`. Обе проверки возвращают `"pong"`. Внутри Gateway проверка выполняется каждые 5 секунд. При повторном запуске без изменений кода достаточно `docker compose up -d gateway`.
+
+### Переменные окружения
+
+| Сервис | Переменные | Значения для локального запуска |
+|---|---|---|
+| db | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `postgres`, `cashapp` |
+| gateway | `DATABASE_URL` | `postgres://postgres:postgres@db:5432/cashapp?sslmode=disable` |
+| gateway | `REDIS_ADDR`, `REDIS_DB` | `redis:6379`, `0` |
+| gateway | `REQUEST_TIMEOUT` | `2s` по умолчанию, можно изменить в окружении перед запуском Compose |
+
+Значения заданы в Compose. Внутренние имена `db` и `redis` доступны в сети проекта. При смене реквизитов базы согласуйте настройки PostgreSQL, Gateway и строку для Goose. PostgreSQL использует переменные инициализации при создании пустого тома.
+
+### Проверка API
+
+Пример для Git Bash на пустой базе. Повторные POST-запросы добавляют новые расходы.
+
+```sh
+api=http://localhost:8080/api
+curl -i -H 'Content-Type: application/json' -d '{"category":"food","limit":1000}' "$api/budgets"
+curl -i "$api/budgets"
+curl -i -H 'Content-Type: application/json' -d '{"amount":100,"category":"food","date":"2025-03-01"}' "$api/transactions"
+curl -i -H 'Content-Type: application/json' -d '[{"amount":30,"category":"food","date":"2025-03-02"},{"amount":20,"category":"bus","date":"2025-03-02"}]' "$api/transactions/bulk?workers=4"
+curl -i "$api/transactions"
+curl -i "$api/reports/summary?from=2025-03-01&to=2025-03-31"
+```
+
+Ожидаются два ответа `201` для бюджета и одиночной траты, `200` для импорта и всех GET-запросов. Импорт принимает две записи. Итог за март равен 150, из них 130 по категории `food` и 20 по `bus`.
+
+### Сборка образов отдельно
+
+Оба Dockerfile используют контекст корня репозитория. Так сборщик Gateway видит модуль `../ledger`. На первом этапе Go 1.27 загружает зависимости и собирает бинарный файл с `CGO_ENABLED=0` и `-ldflags="-s -w"`. На втором этапе приложение запускается в Alpine от непривилегированного пользователя.
+
+```sh
+docker build -f gateway/Dockerfile -t taskgo-gateway:local .
+docker build -f ledger/Dockerfile -t taskgo-ledger:local .
+```
+
+Для отдельного запуска образа Gateway после шагов 1 и 2 остановите сервис Gateway, если он занимает порт 8080. Пример для Git Bash получает имя сети от контейнера базы.
+
+```sh
+docker compose stop gateway
+docker compose up -d --wait redis
+network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(docker compose ps -q db)")
+docker run --rm -d --name taskgo-manual --network "$network" -p 8080:8080 \
+  -e DATABASE_URL='postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
+  -e REDIS_ADDR=redis:6379 taskgo-gateway:local
+curl --retry 5 --retry-connrefused http://localhost:8080/ping
+docker stop taskgo-manual
+```
+
+### Остановка
+
+`docker compose stop` останавливает сервисы, а `docker compose down` удаляет контейнеры и сеть. Именованный том `pgdata` сохраняет бюджеты, траты и историю миграций. Не добавляйте `-v`, если данные нужны.
 
 ## Пакетный импорт
 

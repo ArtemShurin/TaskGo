@@ -1,0 +1,10 @@
+**
+!gateway/**/*.go
+!ledger/**/*.go
+!gateway/go.mod
+!gateway/go.sum
+!ledger/go.mod
+!ledger/go.sum
+!ledger/budgets.json
+!ledger/migrations/*.sql
+**/*_test.go

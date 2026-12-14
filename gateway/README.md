@@ -16,7 +16,13 @@ return http.ListenAndServe(":8080", api.NewRouterWithTimeout(svc, timeout))
 
 Обработчики передают `r.Context()` в методы `app.Service`, преобразуют DTO и сопоставляют ошибки сервиса с HTTP-статусами. Подключениями и сборкой зависимостей занимается Ledger.
 
-## Запуск
+## Запуск в Docker
+
+Из корня TaskGo следуйте [инструкции по Compose](../README.md#запуск-через-docker-compose). После запуска базы и применения миграций Goose выполните `docker compose up -d --build --wait gateway`. Проверьте `docker compose ps` и `curl http://localhost:8080/ping`. Внутри сети Gateway обращается к `db:5432` и `redis:6379`. Остановка из корня проекта — `docker compose down`.
+
+## Локальный запуск без контейнера Gateway
+
+Этот вариант использует отдельный Compose для инфраструктуры. Остановите корневой Compose перед запуском.
 
 Из папки `gateway` запустите PostgreSQL и Redis, затем примените миграции PostgreSQL
 (см. [ledger/README.md](../ledger/README.md)):
