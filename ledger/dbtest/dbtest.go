@@ -15,6 +15,8 @@ import (
 
 	"ledger/cache"
 	"ledger/db"
+	"ledger/internal/repository/pg"
+	"ledger/internal/service"
 	"ledger/migrations"
 )
 
@@ -23,18 +25,44 @@ const defaultURL = "postgres://postgres:postgres@localhost:5432/cashapp_test?ssl
 var (
 	once     sync.Once
 	setupErr error
+	testDB   *sql.DB
 )
 
-func Setup(t testing.TB) {
+func Setup(t testing.TB) *sql.DB {
 	t.Helper()
 
 	once.Do(func() { setupErr = connect() })
 	if setupErr != nil {
 		t.Skipf("test database is not available: %v", setupErr)
 	}
+	return testDB
 }
 
-func SetupCache(t testing.TB) {
+func NewService(t testing.TB, c service.Cache) service.Service {
+	t.Helper()
+	repo := pg.New(Setup(t))
+	Reset(t, nil)
+	t.Cleanup(func() { Reset(t, nil) })
+	return service.New(repo, repo, c)
+}
+
+func Reset(t testing.TB, client *cache.Store) {
+	t.Helper()
+	if _, err := Setup(t).Exec("TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
+		t.Fatal(err)
+	}
+	if client != nil {
+		ctx := context.Background()
+		if err := client.Delete(ctx, service.BudgetsCacheKey); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.DeleteByPattern(ctx, "report:summary:*"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func SetupCache(t testing.TB) *cache.Store {
 	t.Helper()
 
 	cfg := cache.Config{Addr: os.Getenv("TEST_REDIS_ADDR"), DB: 15}
@@ -60,8 +88,8 @@ func SetupCache(t testing.TB) {
 	t.Cleanup(func() {
 		client.FlushDB(context.Background())
 		client.Close()
-		cache.Client = nil
 	})
+	return client
 }
 
 func connect() error {
@@ -87,6 +115,7 @@ func connect() error {
 	if err := goose.Up(conn, "."); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
+	testDB = conn
 	return nil
 }
 

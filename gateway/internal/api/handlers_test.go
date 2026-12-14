@@ -7,14 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"ledger/app"
 	"ledger/dbtest"
-	"ledger/store"
 )
 
 func TestPing(t *testing.T) {
-	resetStore(t)
-
-	rec := doRequest(t, http.MethodGet, "/ping", "")
+	rec := doRequest(t, nil, http.MethodGet, "/ping", "")
 	assertStatus(t, rec, http.StatusOK)
 
 	var body string
@@ -26,16 +24,16 @@ func TestPing(t *testing.T) {
 
 func TestBudgetsAPI(t *testing.T) {
 	t.Run("flow", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
 		t.Run("empty list", func(t *testing.T) {
-			rec := doRequest(t, http.MethodGet, "/api/budgets", "")
+			rec := doRequest(t, svc, http.MethodGet, "/api/budgets", "")
 			assertStatus(t, rec, http.StatusOK)
 			assertEmptyArray(t, rec)
 		})
 
 		t.Run("create", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/budgets", `{"category":"еда","limit":5000}`)
+			rec := doRequest(t, svc, http.MethodPost, "/api/budgets", `{"category":"еда","limit":5000}`)
 			assertStatus(t, rec, http.StatusCreated)
 
 			var got BudgetResponse
@@ -47,7 +45,7 @@ func TestBudgetsAPI(t *testing.T) {
 		})
 
 		t.Run("list contains created", func(t *testing.T) {
-			rec := doRequest(t, http.MethodGet, "/api/budgets", "")
+			rec := doRequest(t, svc, http.MethodGet, "/api/budgets", "")
 			assertStatus(t, rec, http.StatusOK)
 
 			var got []BudgetResponse
@@ -57,10 +55,10 @@ func TestBudgetsAPI(t *testing.T) {
 		})
 
 		t.Run("update existing", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/budgets", `{"category":"еда","limit":7000}`)
+			rec := doRequest(t, svc, http.MethodPost, "/api/budgets", `{"category":"еда","limit":7000}`)
 			assertStatus(t, rec, http.StatusCreated)
 
-			rec = doRequest(t, http.MethodGet, "/api/budgets", "")
+			rec = doRequest(t, svc, http.MethodGet, "/api/budgets", "")
 			var got []BudgetResponse
 			decodeBody(t, rec, &got)
 			want := []BudgetResponse{{Category: "еда", Limit: 7000, Period: "month"}}
@@ -81,13 +79,13 @@ func TestBudgetsAPI(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				resetStore(t)
+				svc := dbtest.NewService(t, nil)
 
-				rec := doRequest(t, http.MethodPost, "/api/budgets", tc.body)
+				rec := doRequest(t, svc, http.MethodPost, "/api/budgets", tc.body)
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if budgets, err := store.ListBudgets(); err != nil || len(budgets) != 0 {
+				if budgets, err := svc.ListBudgets(t.Context()); err != nil || len(budgets) != 0 {
 					t.Fatalf("invalid budget was saved: got %+v, err %v", budgets, err)
 				}
 			})
@@ -97,23 +95,23 @@ func TestBudgetsAPI(t *testing.T) {
 
 func TestTransactionsAPI(t *testing.T) {
 	t.Run("flow", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
 		t.Run("empty list", func(t *testing.T) {
-			rec := doRequest(t, http.MethodGet, "/api/transactions", "")
+			rec := doRequest(t, svc, http.MethodGet, "/api/transactions", "")
 			assertStatus(t, rec, http.StatusOK)
 			assertEmptyArray(t, rec)
 		})
 
 		t.Run("create budget", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/budgets", `{"category":"еда","limit":5000}`)
+			rec := doRequest(t, svc, http.MethodPost, "/api/budgets", `{"category":"еда","limit":5000}`)
 			assertStatus(t, rec, http.StatusCreated)
 		})
 
 		created := TransactionResponse{ID: 1, Amount: 3000, Category: "еда", Description: "ланч", Date: "2025-09-10"}
 
 		t.Run("ok", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/transactions",
+			rec := doRequest(t, svc, http.MethodPost, "/api/transactions",
 				`{"amount":3000,"category":"еда","description":"ланч","date":"2025-09-10"}`)
 			assertStatus(t, rec, http.StatusCreated)
 
@@ -125,7 +123,7 @@ func TestTransactionsAPI(t *testing.T) {
 		})
 
 		t.Run("list", func(t *testing.T) {
-			rec := doRequest(t, http.MethodGet, "/api/transactions", "")
+			rec := doRequest(t, svc, http.MethodGet, "/api/transactions", "")
 			assertStatus(t, rec, http.StatusOK)
 
 			var got []TransactionResponse
@@ -136,20 +134,20 @@ func TestTransactionsAPI(t *testing.T) {
 		})
 
 		t.Run("exceeded", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/transactions",
+			rec := doRequest(t, svc, http.MethodPost, "/api/transactions",
 				`{"amount":2500,"category":"еда","description":"ресторан","date":"2025-09-11"}`)
 			assertStatus(t, rec, http.StatusConflict)
 			assertErrorBody(t, rec, "budget exceeded")
 		})
 
 		t.Run("bad_json", func(t *testing.T) {
-			rec := doRequest(t, http.MethodPost, "/api/transactions", `{"amount":100,`)
+			rec := doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":100,`)
 			assertStatus(t, rec, http.StatusBadRequest)
 			assertErrorBody(t, rec, "")
 		})
 
 		t.Run("list unchanged after errors", func(t *testing.T) {
-			rec := doRequest(t, http.MethodGet, "/api/transactions", "")
+			rec := doRequest(t, svc, http.MethodGet, "/api/transactions", "")
 
 			var got []TransactionResponse
 			decodeBody(t, rec, &got)
@@ -172,13 +170,13 @@ func TestTransactionsAPI(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				resetStore(t)
+				svc := dbtest.NewService(t, nil)
 
-				rec := doRequest(t, http.MethodPost, "/api/transactions", tc.body)
+				rec := doRequest(t, svc, http.MethodPost, "/api/transactions", tc.body)
 				assertStatus(t, rec, http.StatusBadRequest)
 				assertErrorBody(t, rec, "")
 
-				if transactions, err := store.ListTransactions(); err != nil || len(transactions) != 0 {
+				if transactions, err := svc.ListTransactions(t.Context()); err != nil || len(transactions) != 0 {
 					t.Fatalf("invalid transaction was saved: got %+v, err %v", transactions, err)
 				}
 			})
@@ -190,13 +188,13 @@ func TestReportsAPI(t *testing.T) {
 	const summaryURL = "/api/reports/summary?from=2025-09-01&to=2025-09-30"
 
 	t.Run("ok", func(t *testing.T) {
-		resetStore(t)
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":450,"category":"еда","date":"2025-09-10"}`)
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":0.5,"category":"еда","date":"2025-09-30"}`)
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":300,"category":"такси","date":"2025-09-01"}`)
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":999,"category":"такси","date":"2025-10-01"}`)
+		svc := dbtest.NewService(t, nil)
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":450,"category":"еда","date":"2025-09-10"}`)
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":0.5,"category":"еда","date":"2025-09-30"}`)
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":300,"category":"такси","date":"2025-09-01"}`)
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":999,"category":"такси","date":"2025-10-01"}`)
 
-		rec := doRequest(t, http.MethodGet, summaryURL, "")
+		rec := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, rec, http.StatusOK)
 
 		var got ReportSummaryResponse
@@ -209,9 +207,9 @@ func TestReportsAPI(t *testing.T) {
 	})
 
 	t.Run("empty", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		rec := doRequest(t, http.MethodGet, summaryURL, "")
+		rec := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, rec, http.StatusOK)
 		if body := strings.TrimSpace(rec.Body.String()); body != `{"from":"2025-09-01","to":"2025-09-30","total":0,"by_category":[]}` {
 			t.Fatalf("got body %s", body)
@@ -219,16 +217,15 @@ func TestReportsAPI(t *testing.T) {
 	})
 
 	t.Run("cached", func(t *testing.T) {
-		resetStore(t)
-		dbtest.SetupCache(t)
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":100,"category":"еда","date":"2025-09-10"}`)
+		svc := dbtest.NewService(t, dbtest.SetupCache(t))
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":100,"category":"еда","date":"2025-09-10"}`)
 
-		first := doRequest(t, http.MethodGet, summaryURL, "")
+		first := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, first, http.StatusOK)
 
-		doRequest(t, http.MethodPost, "/api/transactions", `{"amount":50,"category":"еда","date":"2025-09-11"}`)
+		doRequest(t, svc, http.MethodPost, "/api/transactions", `{"amount":50,"category":"еда","date":"2025-09-11"}`)
 
-		second := doRequest(t, http.MethodGet, summaryURL, "")
+		second := doRequest(t, svc, http.MethodGet, summaryURL, "")
 		assertStatus(t, second, http.StatusOK)
 		if first.Body.String() != second.Body.String() {
 			t.Fatalf("second response must come from cache:\nfirst:  %s\nsecond: %s", first.Body.String(), second.Body.String())
@@ -246,18 +243,16 @@ func TestReportsAPI(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			resetStore(t)
+			svc := dbtest.NewService(t, nil)
 
-			rec := doRequest(t, http.MethodGet, tc.url, "")
+			rec := doRequest(t, svc, http.MethodGet, tc.url, "")
 			assertStatus(t, rec, http.StatusBadRequest)
 			assertErrorBody(t, rec, "")
 		})
 	}
 
 	t.Run("method_not_allowed", func(t *testing.T) {
-		resetStore(t)
-
-		rec := doRequest(t, http.MethodPost, summaryURL, "")
+		rec := doRequest(t, nil, http.MethodPost, summaryURL, "")
 		assertStatus(t, rec, http.StatusMethodNotAllowed)
 		assertErrorBody(t, rec, "method not allowed")
 	})
@@ -265,41 +260,24 @@ func TestReportsAPI(t *testing.T) {
 
 func TestRouting(t *testing.T) {
 	t.Run("unknown path", func(t *testing.T) {
-		resetStore(t)
-
-		rec := doRequest(t, http.MethodGet, "/api/unknown", "")
+		rec := doRequest(t, nil, http.MethodGet, "/api/unknown", "")
 		assertStatus(t, rec, http.StatusNotFound)
 		assertErrorBody(t, rec, "not found")
 	})
 
 	t.Run("method not allowed", func(t *testing.T) {
-		resetStore(t)
-
-		rec := doRequest(t, http.MethodDelete, "/api/transactions", "")
+		rec := doRequest(t, nil, http.MethodDelete, "/api/transactions", "")
 		assertStatus(t, rec, http.StatusMethodNotAllowed)
 		assertErrorBody(t, rec, "method not allowed")
 	})
 }
 
-func resetStore(t *testing.T) {
-	t.Helper()
-	dbtest.Setup(t)
-	if err := store.Reset(); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := store.Reset(); err != nil {
-			t.Errorf("reset store: %v", err)
-		}
-	})
-}
-
-func doRequest(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
+func doRequest(t *testing.T, svc app.Service, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewRouter().ServeHTTP(rec, req)
+	NewRouter(svc).ServeHTTP(rec, req)
 
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Fatalf("%s %s: got Content-Type %q, want %q", method, path, ct, "application/json; charset=utf-8")

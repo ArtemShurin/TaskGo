@@ -2,14 +2,16 @@
 
 Бизнес-логика учёта трат и бюджетов. Данные хранятся в **PostgreSQL**
 (таблицы `budgets` и `expenses`), а результаты отчёта и список бюджетов
-кешируются в **Redis** с коротким TTL. Gateway вызывает функции пакета
-`ledger/store` и работает с теми же базой и кешем.
+кешируются в **Redis** с коротким TTL. Gateway получает готовый сервис из публичного пакета `ledger/app`.
 
 ## Структура
 
 | Пакет / папка        | Назначение |
 |----------------------|------------|
-| `store`              | доменные модели, `Validate()`, работа с базой и кешем |
+| `internal/domain` | сущности, валидация, контракты BudgetRepository и ExpenseRepository |
+| `internal/repository/pg` | PostgreSQL, запросы и атомарная загрузка бюджетов |
+| `internal/service` | интерфейс Service, проверка лимита, построение отчёта, работа через интерфейсы репозиториев и кеша |
+| `app` | публичные типы и фабрика Open для Gateway и демонстрационной программы |
 | `db`                 | подключение к PostgreSQL, строка подключения из env, пул соединений |
 | `cache`              | клиент Redis (`go-redis/v9`), настройки из env, JSON-хелперы |
 | `migrations`         | SQL-миграции goose (встроены в код через `embed` для тестов) |
@@ -17,19 +19,19 @@
 | `docker-compose.yml` | PostgreSQL 17 и Redis 7 для локальной разработки |
 | `main.go`            | демонстрационный запуск |
 
-Пакеты `db` и `cache` не `internal`, потому что ими пользуется и Gateway.
+Фабрика `app.Open(ctx)` читает настройки из окружения и передаёт контекст в `PingContext`. Затем она подключает кеш, создаёт PostgreSQL-репозиторий, передаёт его в сервис через оба доменных интерфейса и возвращает `(Service, closeFn, error)`. Вызывающий код закрывает ресурсы через `defer closeFn()`. Миграции запускаются отдельно через goose.
 
 ## Хранение данных
 
 | Функция                          | Что делает |
 |----------------------------------|------------|
-| `SetBudget(b)`                   | `INSERT ... ON CONFLICT (category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`, затем `DEL budgets:all` |
-| `ListBudgets()`                  | `budgets:all` из Redis или `SELECT category, limit_amount FROM budgets ORDER BY category` |
-| `AddTransaction(tx)`             | лимит категории → `COALESCE(SUM(amount), 0)` по категории → если `spent + amount > limit`, ошибка `budget exceeded` без вставки, иначе `INSERT ... RETURNING id` |
-| `ListTransactions()`             | `SELECT id, amount, category, description, date FROM expenses ORDER BY date DESC, id DESC` |
+| `SetBudget(ctx, b)`                   | `INSERT ... ON CONFLICT (category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`, затем `DEL budgets:all` |
+| `ListBudgets(ctx)`                  | `budgets:all` из Redis или `SELECT category, limit_amount FROM budgets ORDER BY category` |
+| `AddTransaction(ctx, tx)`             | лимит категории → `COALESCE(SUM(amount), 0)` по категории → если `spent + amount > limit`, ошибка `budget exceeded` без вставки, иначе `INSERT ... RETURNING id` |
+| `ListTransactions(ctx)`             | `SELECT id, amount, category, description, date FROM expenses ORDER BY date DESC, id DESC` |
 | `GetReportSummary(ctx, from, to)`| кеш `report:summary:<from>:<to>` или `SUM(amount) ... GROUP BY category` за период |
-| `LoadBudgets(r)`                 | проверяет все бюджеты из JSON и сохраняет их в одной SQL-транзакции |
-| `Reset()`                        | `TRUNCATE expenses, budgets RESTART IDENTITY` и очистка ключей кеша — только для тестов |
+| `LoadBudgets(ctx, r)`                 | проверяет все бюджеты из JSON и сохраняет их в одной SQL-транзакции |
+| `dbtest.Reset(t, client)` | очистка тестовых таблиц и ключей кеша, если передан клиент |
 
 Особенности:
 
@@ -37,11 +39,11 @@
   и меньше `10^12` (границы `NUMERIC(14,2)`), категория не пустая, дата в
   формате `YYYY-MM-DD`;
 - если у категории нет бюджета, трата добавляется без ограничений;
-- поле `period` в базе не хранится, бюджеты месячные, API возвращает
-  `"period": "month"`;
+- поле `period` в базе не хранится, API возвращает
+  `"period": "month"`. При проверке лимита учитываются все траты категории за всё время;
 - суммы сравниваются в копейках, чтобы не было ошибок округления `float64`;
 - проверка лимита и вставка выполняются без SQL-транзакции (допускается
-  заданием): внутри процесса их защищает мьютекс, но при одновременной записи
+  заданием): внутри одного экземпляра сервиса их защищает мьютекс, но при одновременной записи
   из двух процессов лимит теоретически может быть превышен.
 
 ## 1. Запуск PostgreSQL и Redis
@@ -206,7 +208,5 @@ go test ./... -v
 | `report_test.go`       | агрегация отчёта и границы периода, неверный период, cache miss с TTL, cache hit, сброс `budgets:all`, работа без Redis, параметры пула |
 | `db/db_test.go`        | строка подключения из env и скрытие пароля |
 | `cache/cache_test.go`  | настройки Redis из env |
-
-Покрытие (`go test ./... -coverpkg=./... -coverprofile=cover.out`): модуль
-целиком ~72%, пакет `store` ~88%. Не покрыты демонстрационная `main()` и
-обработка сбоев самой базы.
+| `internal/service/service_test.go` | проверка лимита и валидации без базы данных |
+| `app/app_test.go` | отмена контекста при подключении |

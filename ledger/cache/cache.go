@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-var Client *redis.Client
+type Store struct{ *redis.Client }
 
 const opTimeout = 200 * time.Millisecond
 
@@ -54,7 +54,7 @@ func NewClient(cfg Config) *redis.Client {
 	})
 }
 
-func Connect(ctx context.Context, cfg Config) (*redis.Client, error) {
+func Connect(ctx context.Context, cfg Config) (*Store, error) {
 	client := NewClient(cfg)
 
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -65,27 +65,11 @@ func Connect(ctx context.Context, cfg Config) (*redis.Client, error) {
 		return nil, fmt.Errorf("ping redis %s (db %d): %w", cfg.Addr, cfg.DB, err)
 	}
 
-	Client = client
-	return client, nil
+	return &Store{client}, nil
 }
 
-func ConnectFromEnv(ctx context.Context) (Config, error) {
-	cfg, err := ConfigFromEnv()
-	if err != nil {
-		return Config{}, err
-	}
-	if _, err := Connect(ctx, cfg); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
-}
-
-func Enabled() bool {
-	return Client != nil
-}
-
-func GetJSON(ctx context.Context, key string, v any) (bool, error) {
-	data, err := Client.Get(ctx, key).Bytes()
+func (c *Store) GetJSON(ctx context.Context, key string, v any) (bool, error) {
+	data, err := c.Client.Get(ctx, key).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return false, nil
 	}
@@ -98,26 +82,26 @@ func GetJSON(ctx context.Context, key string, v any) (bool, error) {
 	return true, nil
 }
 
-func SetJSON(ctx context.Context, key string, v any, ttl time.Duration) error {
+func (c *Store) SetJSON(ctx context.Context, key string, v any, ttl time.Duration) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", key, err)
 	}
-	if err := Client.Set(ctx, key, data, ttl).Err(); err != nil {
+	if err := c.Client.Set(ctx, key, data, ttl).Err(); err != nil {
 		return fmt.Errorf("redis set %s: %w", key, err)
 	}
 	return nil
 }
 
-func Delete(ctx context.Context, keys ...string) error {
-	if err := Client.Del(ctx, keys...).Err(); err != nil {
+func (c *Store) Delete(ctx context.Context, keys ...string) error {
+	if err := c.Client.Del(ctx, keys...).Err(); err != nil {
 		return fmt.Errorf("redis del: %w", err)
 	}
 	return nil
 }
 
-func DeleteByPattern(ctx context.Context, pattern string) error {
-	iter := Client.Scan(ctx, 0, pattern, 100).Iterator()
+func (c *Store) DeleteByPattern(ctx context.Context, pattern string) error {
+	iter := c.Client.Scan(ctx, 0, pattern, 100).Iterator()
 	var keys []string
 	for iter.Next(ctx) {
 		keys = append(keys, iter.Val())
@@ -128,5 +112,5 @@ func DeleteByPattern(ctx context.Context, pattern string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	return Delete(ctx, keys...)
+	return c.Delete(ctx, keys...)
 }

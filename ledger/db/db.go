@@ -12,8 +12,6 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-var DB *sql.DB
-
 const (
 	MaxOpenConns    = 10
 	MaxIdleConns    = 5
@@ -53,7 +51,6 @@ func Connect(ctx context.Context, dsn string) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping database %s: %w", Redact(dsn), err)
 	}
 
-	DB = conn
 	return conn, nil
 }
 

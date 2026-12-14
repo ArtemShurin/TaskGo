@@ -9,30 +9,31 @@ import (
 	"ledger/cache"
 	"ledger/db"
 	"ledger/dbtest"
-	"ledger/store"
+	"ledger/internal/domain"
+	"ledger/internal/service"
 )
 
 func TestReportSummary(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("aggregates by category within period", func(t *testing.T) {
-		resetStore(t)
-		addTransactions(t,
-			store.Transaction{Amount: 100.10, Category: "еда", Date: "2025-08-31"},
-			store.Transaction{Amount: 450, Category: "еда", Date: "2025-09-01"},
-			store.Transaction{Amount: 0.20, Category: "еда", Date: "2025-09-15"},
-			store.Transaction{Amount: 300, Category: "такси", Date: "2025-09-30"},
-			store.Transaction{Amount: 999, Category: "такси", Date: "2025-10-01"},
+		svc := dbtest.NewService(t, nil)
+		addTransactions(t, svc,
+			domain.Transaction{Amount: 100.10, Category: "еда", Date: "2025-08-31"},
+			domain.Transaction{Amount: 450, Category: "еда", Date: "2025-09-01"},
+			domain.Transaction{Amount: 0.20, Category: "еда", Date: "2025-09-15"},
+			domain.Transaction{Amount: 300, Category: "такси", Date: "2025-09-30"},
+			domain.Transaction{Amount: 999, Category: "такси", Date: "2025-10-01"},
 		)
 
-		got, err := store.GetReportSummary(ctx, "2025-09-01", "2025-09-30")
+		got, err := svc.GetReportSummary(ctx, "2025-09-01", "2025-09-30")
 		assertErr(t, err, false)
 
-		want := store.ReportSummary{
+		want := domain.ReportSummary{
 			From:  "2025-09-01",
 			To:    "2025-09-30",
 			Total: 750.20,
-			ByCategory: []store.CategoryTotal{
+			ByCategory: []domain.CategoryTotal{
 				{Category: "еда", Total: 450.20},
 				{Category: "такси", Total: 300},
 			},
@@ -41,18 +42,18 @@ func TestReportSummary(t *testing.T) {
 	})
 
 	t.Run("empty period", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		got, err := store.GetReportSummary(ctx, "2025-01-01", "2025-01-31")
+		got, err := svc.GetReportSummary(ctx, "2025-01-01", "2025-01-31")
 		assertErr(t, err, false)
-		assertReport(t, got, store.ReportSummary{From: "2025-01-01", To: "2025-01-31", ByCategory: []store.CategoryTotal{}})
+		assertReport(t, got, domain.ReportSummary{From: "2025-01-01", To: "2025-01-31", ByCategory: []domain.CategoryTotal{}})
 	})
 
 	t.Run("single day", func(t *testing.T) {
-		resetStore(t)
-		addTransactions(t, store.Transaction{Amount: 50, Category: "кофе", Date: "2025-09-10"})
+		svc := dbtest.NewService(t, nil)
+		addTransactions(t, svc, domain.Transaction{Amount: 50, Category: "кофе", Date: "2025-09-10"})
 
-		got, err := store.GetReportSummary(ctx, "2025-09-10", "2025-09-10")
+		got, err := svc.GetReportSummary(ctx, "2025-09-10", "2025-09-10")
 		assertErr(t, err, false)
 		if got.Total != 50 {
 			t.Fatalf("got total %v, want 50", got.Total)
@@ -70,9 +71,9 @@ func TestReportSummary(t *testing.T) {
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := store.GetReportSummary(ctx, tc.from, tc.to)
-			if !errors.Is(err, store.ErrInvalidPeriod) {
-				t.Fatalf("got error %v, want %v", err, store.ErrInvalidPeriod)
+			_, err := service.New(nil, nil, nil).GetReportSummary(ctx, tc.from, tc.to)
+			if !errors.Is(err, service.ErrInvalidPeriod) {
+				t.Fatalf("got error %v, want %v", err, service.ErrInvalidPeriod)
 			}
 		})
 	}
@@ -81,14 +82,14 @@ func TestReportSummary(t *testing.T) {
 func TestReportCache(t *testing.T) {
 	ctx := context.Background()
 	from, to := "2025-09-01", "2025-09-30"
-	key := store.ReportCacheKey(from, to)
+	key := service.ReportCacheKey(from, to)
 
-	resetStore(t)
-	dbtest.SetupCache(t)
-	addTransactions(t, store.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
+	client := dbtest.SetupCache(t)
+	svc := dbtest.NewService(t, client)
+	addTransactions(t, svc, domain.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
 
 	t.Run("miss stores result with TTL", func(t *testing.T) {
-		got, err := store.GetReportSummary(ctx, from, to)
+		got, err := svc.GetReportSummary(ctx, from, to)
 		assertErr(t, err, false)
 		if got.Total != 100 {
 			t.Fatalf("got total %v, want 100", got.Total)
@@ -97,7 +98,7 @@ func TestReportCache(t *testing.T) {
 		if key != "report:summary:2025-09-01:2025-09-30" {
 			t.Fatalf("unexpected cache key %q", key)
 		}
-		ttl, err := cache.Client.TTL(ctx, key).Result()
+		ttl, err := client.TTL(ctx, key).Result()
 		assertErr(t, err, false)
 		if ttl <= 0 || ttl > 30*time.Second {
 			t.Fatalf("got TTL %v, want (0, 30s]", ttl)
@@ -105,9 +106,9 @@ func TestReportCache(t *testing.T) {
 	})
 
 	t.Run("hit returns cached value", func(t *testing.T) {
-		addTransactions(t, store.Transaction{Amount: 50, Category: "еда", Date: "2025-09-11"})
+		addTransactions(t, svc, domain.Transaction{Amount: 50, Category: "еда", Date: "2025-09-11"})
 
-		got, err := store.GetReportSummary(ctx, from, to)
+		got, err := svc.GetReportSummary(ctx, from, to)
 		assertErr(t, err, false)
 		if got.Total != 100 {
 			t.Fatalf("got total %v, want cached 100 (new expense must not be visible until TTL expires)", got.Total)
@@ -115,9 +116,9 @@ func TestReportCache(t *testing.T) {
 	})
 
 	t.Run("after expiry reads database again", func(t *testing.T) {
-		assertErr(t, cache.Delete(ctx, key), false)
+		assertErr(t, client.Delete(ctx, key), false)
 
-		got, err := store.GetReportSummary(ctx, from, to)
+		got, err := svc.GetReportSummary(ctx, from, to)
 		assertErr(t, err, false)
 		if got.Total != 150 {
 			t.Fatalf("got total %v, want 150", got.Total)
@@ -125,8 +126,8 @@ func TestReportCache(t *testing.T) {
 	})
 
 	t.Run("reset clears report cache", func(t *testing.T) {
-		assertErr(t, store.Reset(), false)
-		n, err := cache.Client.Exists(ctx, key).Result()
+		dbtest.Reset(t, client)
+		n, err := client.Exists(ctx, key).Result()
 		assertErr(t, err, false)
 		if n != 0 {
 			t.Fatalf("report cache key still exists after Reset")
@@ -137,14 +138,14 @@ func TestReportCache(t *testing.T) {
 func TestBudgetsCache(t *testing.T) {
 	ctx := context.Background()
 
-	resetStore(t)
-	dbtest.SetupCache(t)
-	assertErr(t, store.SetBudget(store.Budget{Category: "еда", Limit: 5000}), false)
+	client := dbtest.SetupCache(t)
+	svc := dbtest.NewService(t, client)
+	assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "еда", Limit: 5000}), false)
 
 	t.Run("list fills cache", func(t *testing.T) {
-		assertBudgetCount(t, 1)
+		assertBudgetCount(t, svc, 1)
 
-		ttl, err := cache.Client.TTL(ctx, store.BudgetsCacheKey).Result()
+		ttl, err := client.TTL(ctx, service.BudgetsCacheKey).Result()
 		assertErr(t, err, false)
 		if ttl <= 0 || ttl > 30*time.Second {
 			t.Fatalf("got TTL %v, want (0, 30s]", ttl)
@@ -152,11 +153,11 @@ func TestBudgetsCache(t *testing.T) {
 	})
 
 	t.Run("served from cache", func(t *testing.T) {
-		_, err := cache.Client.Set(ctx, store.BudgetsCacheKey,
+		_, err := client.Set(ctx, service.BudgetsCacheKey,
 			`[{"category":"из-кеша","limit":1,"period":"month"}]`, time.Minute).Result()
 		assertErr(t, err, false)
 
-		got, err := store.ListBudgets()
+		got, err := svc.ListBudgets(t.Context())
 		assertErr(t, err, false)
 		if len(got) != 1 || got[0].Category != "из-кеша" {
 			t.Fatalf("got %+v, want value from cache", got)
@@ -164,9 +165,9 @@ func TestBudgetsCache(t *testing.T) {
 	})
 
 	t.Run("set budget invalidates cache", func(t *testing.T) {
-		assertErr(t, store.SetBudget(store.Budget{Category: "кино", Limit: 1000}), false)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кино", Limit: 1000}), false)
 
-		got, err := store.ListBudgets()
+		got, err := svc.ListBudgets(t.Context())
 		assertErr(t, err, false)
 		if len(got) != 2 || got[0].Category != "еда" || got[1].Category != "кино" {
 			t.Fatalf("got %+v, want fresh budgets еда and кино", got)
@@ -175,20 +176,16 @@ func TestBudgetsCache(t *testing.T) {
 }
 
 func TestCacheUnavailableFallsBackToDatabase(t *testing.T) {
-	resetStore(t)
+	client := &cache.Store{Client: cache.NewClient(cache.Config{Addr: "127.0.0.1:1"})}
+	t.Cleanup(func() { client.Close() })
+	svc := dbtest.NewService(t, client)
 
-	cache.Client = cache.NewClient(cache.Config{Addr: "localhost:1"})
-	t.Cleanup(func() {
-		cache.Client.Close()
-		cache.Client = nil
-	})
-
-	assertErr(t, store.SetBudget(store.Budget{Category: "еда", Limit: 5000}), false)
-	addTransactions(t, store.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
+	assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "еда", Limit: 5000}), false)
+	addTransactions(t, svc, domain.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
 
 	start := time.Now()
-	assertBudgetCount(t, 1)
-	got, err := store.GetReportSummary(context.Background(), "2025-09-01", "2025-09-30")
+	assertBudgetCount(t, svc, 1)
+	got, err := svc.GetReportSummary(context.Background(), "2025-09-01", "2025-09-30")
 	assertErr(t, err, false)
 	if got.Total != 100 {
 		t.Fatalf("got total %v, want 100", got.Total)
@@ -199,24 +196,22 @@ func TestCacheUnavailableFallsBackToDatabase(t *testing.T) {
 }
 
 func TestConnectionPool(t *testing.T) {
-	dbtest.Setup(t)
-
-	stats := db.DB.Stats()
+	stats := dbtest.Setup(t).Stats()
 	if stats.MaxOpenConnections != db.MaxOpenConns || db.MaxOpenConns != 10 {
 		t.Fatalf("got MaxOpenConnections %d, want 10", stats.MaxOpenConnections)
 	}
 }
 
-func addTransactions(t *testing.T, txs ...store.Transaction) {
+func addTransactions(t *testing.T, svc service.Service, txs ...domain.Transaction) {
 	t.Helper()
 	for _, tx := range txs {
-		if _, err := store.AddTransaction(tx); err != nil {
+		if _, err := svc.AddTransaction(t.Context(), tx); err != nil {
 			t.Fatalf("add transaction %+v: %v", tx, err)
 		}
 	}
 }
 
-func assertReport(t *testing.T, got, want store.ReportSummary) {
+func assertReport(t *testing.T, got, want domain.ReportSummary) {
 	t.Helper()
 	if got.From != want.From || got.To != want.To || got.Total != want.Total || len(got.ByCategory) != len(want.ByCategory) {
 		t.Fatalf("got %+v, want %+v", got, want)

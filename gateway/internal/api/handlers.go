@@ -6,14 +6,14 @@ import (
 	"log"
 	"net/http"
 
-	"ledger/store"
+	"ledger/app"
 )
 
 func pingHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, "pong")
 }
 
-func createTransactionHandler(w http.ResponseWriter, r *http.Request) {
+func (h handlers) createTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	var req CreateTransactionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -21,13 +21,14 @@ func createTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tx := req.ToDomain()
-	if err := tx.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+
+	created, err := h.svc.AddTransaction(r.Context(), tx)
+	var validation *app.ValidationError
+	if errors.As(err, &validation) {
+		writeError(w, http.StatusBadRequest, validation.Error())
 		return
 	}
-
-	created, err := store.AddTransaction(tx)
-	if errors.Is(err, store.ErrBudgetExceeded) {
+	if errors.Is(err, app.ErrBudgetExceeded) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -40,8 +41,8 @@ func createTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, NewTransactionResponse(created))
 }
 
-func listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
-	transactions, err := store.ListTransactions()
+func (h handlers) listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
+	transactions, err := h.svc.ListTransactions(r.Context())
 	if err != nil {
 		log.Printf("failed to list transactions: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -55,7 +56,7 @@ func listTransactionsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func createBudgetHandler(w http.ResponseWriter, r *http.Request) {
+func (h handlers) createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 	var req CreateBudgetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -63,12 +64,14 @@ func createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b := req.ToDomain()
-	if err := b.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+
+	err := h.svc.SetBudget(r.Context(), b)
+	var validation *app.ValidationError
+	if errors.As(err, &validation) {
+		writeError(w, http.StatusBadRequest, validation.Error())
 		return
 	}
-
-	if err := store.SetBudget(b); err != nil {
+	if err != nil {
 		log.Printf("failed to set budget: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
@@ -77,8 +80,8 @@ func createBudgetHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, NewBudgetResponse(b))
 }
 
-func listBudgetsHandler(w http.ResponseWriter, r *http.Request) {
-	budgets, err := store.ListBudgets()
+func (h handlers) listBudgetsHandler(w http.ResponseWriter, r *http.Request) {
+	budgets, err := h.svc.ListBudgets(r.Context())
 	if err != nil {
 		log.Printf("failed to list budgets: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -92,7 +95,7 @@ func listBudgetsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func reportSummaryHandler(w http.ResponseWriter, r *http.Request) {
+func (h handlers) reportSummaryHandler(w http.ResponseWriter, r *http.Request) {
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
 	if from == "" || to == "" {
@@ -100,8 +103,8 @@ func reportSummaryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := store.GetReportSummary(r.Context(), from, to)
-	if errors.Is(err, store.ErrInvalidPeriod) {
+	report, err := h.svc.GetReportSummary(r.Context(), from, to)
+	if errors.Is(err, app.ErrInvalidPeriod) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

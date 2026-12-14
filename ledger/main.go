@@ -8,49 +8,45 @@ import (
 	"os"
 	"time"
 
-	"ledger/cache"
-	"ledger/db"
-	"ledger/store"
+	"ledger/app"
+	"ledger/internal/domain"
 )
 
-func CheckValid(v store.Validatable) error {
+func CheckValid(v domain.Validatable) error {
 	return v.Validate()
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	log.Println("Ledger service started")
 
-	dsn := db.DSNFromEnv()
-	conn, err := db.Connect(context.Background(), dsn)
+	ctx := context.Background()
+	svc, closeFn, err := app.Open(ctx)
 	if err != nil {
-		log.Fatalf("failed to connect to database: %v\nCheck that PostgreSQL is running and DATABASE_URL or DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME are set correctly", err)
+		return err
 	}
-	defer conn.Close()
-	log.Printf("connected to database %s", db.Redact(dsn))
-
-	if cfg, err := cache.ConnectFromEnv(context.Background()); err != nil {
-		log.Printf("cache disabled, working without Redis: %v", err)
-	} else {
-		defer cache.Client.Close()
-		log.Printf("connected to redis %s (db %d)", cfg.Addr, cfg.DB)
-	}
-
+	defer closeFn()
 	fmt.Println("\nloading budgets.json")
-	if err := loadBudgetsFile("budgets.json"); err != nil {
+	if err := loadBudgetsFile(ctx, svc, "budgets.json"); err != nil {
 		log.Printf("failed to load budgets: %v", err)
 	} else {
 		fmt.Println("budgets loaded")
 	}
 
 	fmt.Println("\nvalidation via Validatable interface:")
-	items := []store.Validatable{
-		store.Transaction{Amount: 100, Category: "еда", Date: "2026-10-09"},
-		store.Transaction{Amount: -50, Category: "еда", Date: "2026-10-09"},
-		store.Transaction{Amount: 100, Category: "", Date: "2026-10-09"},
-		store.Transaction{Amount: 100, Category: "еда", Date: "09.10.2026"},
-		store.Budget{Category: "книги", Limit: 1000, Period: "month"},
-		store.Budget{Category: "книги", Limit: 0, Period: "month"},
-		store.Budget{Category: "", Limit: 1000, Period: "month"},
+	items := []domain.Validatable{
+		domain.Transaction{Amount: 100, Category: "еда", Date: "2026-10-09"},
+		domain.Transaction{Amount: -50, Category: "еда", Date: "2026-10-09"},
+		domain.Transaction{Amount: 100, Category: "", Date: "2026-10-09"},
+		domain.Transaction{Amount: 100, Category: "еда", Date: "09.10.2026"},
+		domain.Budget{Category: "книги", Limit: 1000, Period: "month"},
+		domain.Budget{Category: "книги", Limit: 0, Period: "month"},
+		domain.Budget{Category: "", Limit: 1000, Period: "month"},
 	}
 	for _, v := range items {
 		if err := CheckValid(v); err != nil {
@@ -60,18 +56,18 @@ func main() {
 		}
 	}
 
-	budgets, err := store.ListBudgets()
+	budgets, err := svc.ListBudgets(ctx)
 	if err != nil {
-		log.Fatalf("failed to list budgets: %v", err)
+		return fmt.Errorf("failed to list budgets: %v", err)
 	}
 	fmt.Println("\nbudgets:")
 	for _, b := range budgets {
 		fmt.Printf("%s: %.2f per %s\n", b.Category, b.Limit, b.Period)
 	}
 
-	transactions, err := store.ListTransactions()
+	transactions, err := svc.ListTransactions(ctx)
 	if err != nil {
-		log.Fatalf("failed to list transactions: %v", err)
+		return fmt.Errorf("failed to list transactions: %v", err)
 	}
 	fmt.Println("\ntransactions:")
 	for _, tx := range transactions {
@@ -80,25 +76,26 @@ func main() {
 
 	from, to := "2025-01-01", time.Now().Format(time.DateOnly)
 	fmt.Printf("\nreport summary %s .. %s (called twice: miss, then hit):\n", from, to)
-	var report store.ReportSummary
+	var report domain.ReportSummary
 	for range 2 {
 		start := time.Now()
-		report, err = store.GetReportSummary(context.Background(), from, to)
+		report, err = svc.GetReportSummary(ctx, from, to)
 		if err != nil {
-			log.Fatalf("failed to build report: %v", err)
+			return fmt.Errorf("failed to build report: %v", err)
 		}
 		fmt.Printf("total %.2f, categories %d, took %s\n", report.Total, len(report.ByCategory), time.Since(start))
 	}
 	for _, ct := range report.ByCategory {
 		fmt.Printf("  %s: %.2f\n", ct.Category, ct.Total)
 	}
+	return nil
 }
 
-func loadBudgetsFile(path string) error {
+func loadBudgetsFile(ctx context.Context, svc app.Service, path string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	return store.LoadBudgets(bufio.NewReader(file))
+	return svc.LoadBudgets(ctx, bufio.NewReader(file))
 }

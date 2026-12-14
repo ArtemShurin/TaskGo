@@ -1,18 +1,16 @@
 # TaskGo
 
-Два Go-сервиса, каждый — отдельный Go-модуль в своей папке:
+Два Go-модуля для учёта расходов и бюджетов.
 
-- **[Ledger](ledger/README.md)** — бизнес-логика учёта трат и бюджетов.
-  Данные хранятся в **PostgreSQL**, схема создаётся миграциями goose.
-  Результаты отчёта и список бюджетов кешируются в **Redis** с коротким TTL.
-- **[Gateway](gateway/README.md)** — HTTP API на порту `8080`. Обращается к тем
-  же HTTP-эндпоинтам, что и раньше; разница в том, что под ними теперь
-  PostgreSQL, а не память процесса, поэтому данные переживают перезапуск.
+- **[Ledger](ledger/README.md)** содержит модели, бизнес-правила, реализацию хранения в PostgreSQL, кеш Redis и демонстрационную программу.
+- **[Gateway](gateway/README.md)** предоставляет HTTP API на порту 8080. Модуль подключает Ledger через `replace ledger => ../ledger`.
 
 ```
-curl ──► Gateway :8080 ──► ledger/store ──► PostgreSQL (budgets, expenses)
-                                   └──────► Redis (report:summary:*, budgets:all)
+HTTP → Gateway → app.Service → интерфейсы domain → repository/pg → PostgreSQL
+                        └──→ интерфейс Cache → Redis
 ```
+
+При старте Gateway вызывает `app.Open(ctx)`, регистрирует `defer closeFn()` и передаёт сервис в `api.NewRouter(svc)`. Сервис работает внутри процесса Gateway. PostgreSQL обязателен, Redis опционален. Миграции выполняются отдельно.
 
 ## Быстрый старт
 
@@ -40,13 +38,13 @@ curl ──► Gateway :8080 ──► ledger/store ──► PostgreSQL (budget
 
    Откатить последнюю: `goose -dir ./ledger/migrations postgres "$DATABASE_URL" down`.
 
-4. Только после успешного `goose up` — Ledger:
+4. После успешного `goose up` можно запустить демо Ledger для загрузки бюджетов из JSON:
 
    ```
    cd ledger && go run .
    ```
 
-5. Gateway и проверка:
+5. Gateway из корня проекта и проверка из второго терминала:
 
    ```
    cd gateway && go run .
@@ -63,23 +61,16 @@ curl ──► Gateway :8080 ──► ledger/store ──► PostgreSQL (budget
 запускаются по очереди:
 
 ```
-cd ledger && go test ./... -v
-cd gateway && go test ./... -v
+(cd ledger && go test ./... -v)
+(cd gateway && go test ./... -v)
 ```
 
 Отчёт о покрытии (в каждом модуле; для Ledger добавьте `-coverpkg=./...`,
-потому что тесты лежат в пакете `main`, а код — в подпакетах):
+потому что интеграционные тесты лежат в пакете `main`, а код — в подпакетах):
 
 ```
 go test ./... -cover -coverprofile=cover.out
 go tool cover -html=cover.out -o cover.html
 ```
 
-| Модуль / пакет          | Покрытие |
-|-------------------------|----------|
-| `gateway/internal/api`  | 90.8%    |
-| `ledger` (весь модуль)  | 71.6%    |
-| `ledger/store`          | 87.6%    |
-
-Не покрыты демонстрационные `main()` и обработка сбоев самой базы.
-Файлы `cover.out` и `cover.html` добавлены в `.gitignore`.
+При недоступности тестовых баз часть проверок получает статус `SKIP`. Для полной проверки убедитесь, что в выводе нет пропусков.

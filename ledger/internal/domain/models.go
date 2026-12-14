@@ -1,10 +1,41 @@
-package store
+package domain
 
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
+
+type Transaction struct {
+	ID          int
+	Amount      float64
+	Category    string
+	Description string
+	Date        string
+}
+
+type Budget struct {
+	Category string  `json:"category"`
+	Limit    float64 `json:"limit"`
+	Period   string  `json:"period"`
+}
+
+type CategoryTotal struct {
+	Category string  `json:"category"`
+	Total    float64 `json:"total"`
+}
+
+type ReportSummary struct {
+	From       string          `json:"from"`
+	To         string          `json:"to"`
+	Total      float64         `json:"total"`
+	ByCategory []CategoryTotal `json:"by_category"`
+}
+
+func ToCents(v float64) int64 {
+	return int64(math.Round(v * 100))
+}
 
 const maxAmount = 1e12
 
@@ -13,7 +44,7 @@ type Validatable interface {
 }
 
 func (t Transaction) Validate() error {
-	if toCents(t.Amount) <= 0 {
+	if ToCents(t.Amount) <= 0 {
 		return errors.New("transaction amount must be positive (at least 0.01)")
 	}
 	if t.Amount >= maxAmount {
@@ -29,7 +60,7 @@ func (t Transaction) Validate() error {
 }
 
 func (b Budget) Validate() error {
-	if toCents(b.Limit) <= 0 {
+	if ToCents(b.Limit) <= 0 {
 		return errors.New("budget limit must be positive (at least 0.01)")
 	}
 	if b.Limit >= maxAmount {

@@ -1,6 +1,6 @@
 package api
 
-import "ledger/store"
+import "ledger/app"
 
 type CreateTransactionRequest struct {
 	Amount      float64 `json:"amount"`
@@ -44,8 +44,8 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-func (r CreateTransactionRequest) ToDomain() store.Transaction {
-	return store.Transaction{
+func (r CreateTransactionRequest) ToDomain() app.Transaction {
+	return app.Transaction{
 		Amount:      r.Amount,
 		Category:    r.Category,
 		Description: r.Description,
@@ -53,7 +53,7 @@ func (r CreateTransactionRequest) ToDomain() store.Transaction {
 	}
 }
 
-func NewTransactionResponse(tx store.Transaction) TransactionResponse {
+func NewTransactionResponse(tx app.Transaction) TransactionResponse {
 	return TransactionResponse{
 		ID:          tx.ID,
 		Amount:      tx.Amount,
@@ -63,15 +63,15 @@ func NewTransactionResponse(tx store.Transaction) TransactionResponse {
 	}
 }
 
-func (r CreateBudgetRequest) ToDomain() store.Budget {
-	return store.Budget{
+func (r CreateBudgetRequest) ToDomain() app.Budget {
+	return app.Budget{
 		Category: r.Category,
 		Limit:    r.Limit,
-		Period:   "month",
+		Period:   app.BudgetPeriod,
 	}
 }
 
-func NewReportSummaryResponse(r store.ReportSummary) ReportSummaryResponse {
+func NewReportSummaryResponse(r app.ReportSummary) ReportSummaryResponse {
 	resp := ReportSummaryResponse{
 		From:       r.From,
 		To:         r.To,
@@ -84,7 +84,7 @@ func NewReportSummaryResponse(r store.ReportSummary) ReportSummaryResponse {
 	return resp
 }
 
-func NewBudgetResponse(b store.Budget) BudgetResponse {
+func NewBudgetResponse(b app.Budget) BudgetResponse {
 	return BudgetResponse{
 		Category: b.Category,
 		Limit:    b.Limit,

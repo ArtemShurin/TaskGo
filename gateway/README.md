@@ -1,16 +1,24 @@
 # Gateway
 
-HTTP API на порту `8080`. Эндпоинты и форматы ответов те же, что и раньше,
-но данные теперь хранятся не в памяти, а в **PostgreSQL**: Gateway вызывает
-функции `ledger/store`, которые читают и пишут таблицы `budgets` и
-`expenses`. Отчёт по тратам кешируется в **Redis** на 30 секунд.
+HTTP API на порту `8080`. Gateway подключает соседний модуль через
+`replace ledger => ../ledger` и использует публичный пакет `ledger/app`.
 
-Gateway импортирует Ledger из соседней папки через
-`replace ledger => ../ledger` в `go.mod`.
+В `main.go` функция `run` получает сервис и передаёт его обработчикам.
+
+```go
+svc, closeFn, err := app.Open(ctx)
+if err != nil {
+    return err
+}
+defer closeFn()
+return http.ListenAndServe(":8080", api.NewRouter(svc))
+```
+
+Обработчики передают `r.Context()` в методы `app.Service`, преобразуют DTO и сопоставляют ошибки сервиса с HTTP-статусами. Подключениями и сборкой зависимостей занимается Ledger.
 
 ## Запуск
 
-Перед запуском нужны PostgreSQL и Redis с применёнными миграциями
+Из папки `gateway` запустите PostgreSQL и Redis, затем примените миграции PostgreSQL
 (см. [ledger/README.md](../ledger/README.md)):
 
 ```
@@ -22,7 +30,6 @@ goose -dir ../ledger/migrations postgres "$DATABASE_URL" up
 Запуск Gateway:
 
 ```
-cd gateway
 export DATABASE_URL="postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable"
 export REDIS_ADDR=localhost:6379 REDIS_DB=0
 go run .
@@ -124,7 +131,7 @@ curl -w "\n%{time_total}s\n" "http://localhost:8080/api/reports/summary?from=202
 Ответы одинаковые:
 
 ```json
-{"from":"2025-09-01","to":"2025-09-30","total":1270,"by_category":[{"category":"еда","total":450},{"category":"кофе","total":120},{"category":"спорт","total":700}]}
+{"from":"2025-09-01","to":"2025-09-30","total":700,"by_category":[{"category":"спорт","total":700}]}
 ```
 
 а в логе Gateway видно, что первый запрос посчитан в базе, а второй взят из
@@ -159,7 +166,7 @@ docker exec ledger-postgres psql -U postgres -d cashapp -c "SELECT * FROM budget
 `internal/api`:
 
 - `dto.go` — DTO запросов и ответов и функции преобразования в доменные
-  модели `store`;
+  модели из `ledger/app`;
 - `handlers.go` — обработчики и запись JSON-ответов;
 - `middleware.go` — логирование запросов и заголовок `Content-Type`;
 - `router.go` — маршруты и подключение middleware.
@@ -173,4 +180,4 @@ go test ./... -v
 `internal/api/handlers_test.go` — интеграционные тесты через `httptest` на
 настоящих PostgreSQL (`cashapp_test`) и Redis (db `15`): все эндпоинты,
 статусы 201/200/400/404/405/409, формат ошибок, `Content-Type`, отчёт и его
-кеширование. Покрытие пакета `internal/api` ~91%.
+кеширование.

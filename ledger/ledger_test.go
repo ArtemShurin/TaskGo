@@ -6,7 +6,8 @@ import (
 	"testing"
 
 	"ledger/dbtest"
-	"ledger/store"
+	"ledger/internal/domain"
+	"ledger/internal/service"
 )
 
 func TestTransactionValidate(t *testing.T) {
@@ -14,19 +15,19 @@ func TestTransactionValidate(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		tx      store.Transaction
+		tx      domain.Transaction
 		wantErr bool
 	}{
-		{"valid", store.Transaction{Amount: 450, Category: "еда", Description: "ланч", Date: "2025-09-10"}, false},
-		{"valid without description", store.Transaction{Amount: 0.01, Category: "еда", Date: "2025-09-10"}, false},
-		{"zero amount", store.Transaction{Amount: 0, Category: "еда", Date: "2025-09-10"}, true},
-		{"negative amount", store.Transaction{Amount: -100, Category: "еда", Date: "2025-09-10"}, true},
-		{"amount below one cent", store.Transaction{Amount: 0.001, Category: "еда", Date: "2025-09-10"}, true},
-		{"amount too large", store.Transaction{Amount: 1e12, Category: "еда", Date: "2025-09-10"}, true},
-		{"empty category", store.Transaction{Amount: 100, Category: "", Date: "2025-09-10"}, true},
-		{"empty date", store.Transaction{Amount: 100, Category: "еда", Date: ""}, true},
-		{"wrong date format", store.Transaction{Amount: 100, Category: "еда", Date: "10.09.2025"}, true},
-		{"non-existent date", store.Transaction{Amount: 100, Category: "еда", Date: "2025-02-30"}, true},
+		{"valid", domain.Transaction{Amount: 450, Category: "еда", Description: "ланч", Date: "2025-09-10"}, false},
+		{"valid without description", domain.Transaction{Amount: 0.01, Category: "еда", Date: "2025-09-10"}, false},
+		{"zero amount", domain.Transaction{Amount: 0, Category: "еда", Date: "2025-09-10"}, true},
+		{"negative amount", domain.Transaction{Amount: -100, Category: "еда", Date: "2025-09-10"}, true},
+		{"amount below one cent", domain.Transaction{Amount: 0.001, Category: "еда", Date: "2025-09-10"}, true},
+		{"amount too large", domain.Transaction{Amount: 1e12, Category: "еда", Date: "2025-09-10"}, true},
+		{"empty category", domain.Transaction{Amount: 100, Category: "", Date: "2025-09-10"}, true},
+		{"empty date", domain.Transaction{Amount: 100, Category: "еда", Date: ""}, true},
+		{"wrong date format", domain.Transaction{Amount: 100, Category: "еда", Date: "10.09.2025"}, true},
+		{"non-existent date", domain.Transaction{Amount: 100, Category: "еда", Date: "2025-02-30"}, true},
 	}
 
 	for _, tc := range tests {
@@ -42,16 +43,16 @@ func TestBudgetValidate(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		budget  store.Budget
+		budget  domain.Budget
 		wantErr bool
 	}{
-		{"positive limit", store.Budget{Category: "еда", Limit: 5000, Period: "month"}, false},
-		{"small positive limit", store.Budget{Category: "еда", Limit: 0.01}, false},
-		{"zero limit", store.Budget{Category: "еда", Limit: 0}, true},
-		{"negative limit", store.Budget{Category: "еда", Limit: -1}, true},
-		{"limit below one cent", store.Budget{Category: "еда", Limit: 0.004}, true},
-		{"limit too large", store.Budget{Category: "еда", Limit: 1e12}, true},
-		{"empty category", store.Budget{Category: "", Limit: 5000}, true},
+		{"positive limit", domain.Budget{Category: "еда", Limit: 5000, Period: "month"}, false},
+		{"small positive limit", domain.Budget{Category: "еда", Limit: 0.01}, false},
+		{"zero limit", domain.Budget{Category: "еда", Limit: 0}, true},
+		{"negative limit", domain.Budget{Category: "еда", Limit: -1}, true},
+		{"limit below one cent", domain.Budget{Category: "еда", Limit: 0.004}, true},
+		{"limit too large", domain.Budget{Category: "еда", Limit: 1e12}, true},
+		{"empty category", domain.Budget{Category: "", Limit: 5000}, true},
 	}
 
 	for _, tc := range tests {
@@ -67,13 +68,13 @@ func TestCheckValid(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		v       store.Validatable
+		v       domain.Validatable
 		wantErr bool
 	}{
-		{"valid transaction", store.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"}, false},
-		{"invalid transaction", store.Transaction{Amount: -1, Category: "еда", Date: "2025-09-10"}, true},
-		{"valid budget", store.Budget{Category: "еда", Limit: 1000}, false},
-		{"invalid budget", store.Budget{Category: "еда", Limit: 0}, true},
+		{"valid transaction", domain.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"}, false},
+		{"invalid transaction", domain.Transaction{Amount: -1, Category: "еда", Date: "2025-09-10"}, true},
+		{"valid budget", domain.Budget{Category: "еда", Limit: 1000}, false},
+		{"invalid budget", domain.Budget{Category: "еда", Limit: 0}, true},
 	}
 
 	for _, tc := range tests {
@@ -85,46 +86,46 @@ func TestCheckValid(t *testing.T) {
 }
 
 func TestBudgetScenario(t *testing.T) {
-	resetStore(t)
+	svc := dbtest.NewService(t, nil)
 
 	t.Run("set budget", func(t *testing.T) {
-		assertErr(t, store.SetBudget(store.Budget{Category: "еда", Limit: 5000}), false)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "еда", Limit: 5000}), false)
 	})
 
 	t.Run("within limit", func(t *testing.T) {
-		_, err := store.AddTransaction(store.Transaction{Amount: 3000, Category: "еда", Date: "2025-09-10"})
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 3000, Category: "еда", Date: "2025-09-10"})
 		assertErr(t, err, false)
-		assertTransactionCount(t, 1)
+		assertTransactionCount(t, svc, 1)
 	})
 
 	t.Run("exceeded", func(t *testing.T) {
-		_, err := store.AddTransaction(store.Transaction{Amount: 2500, Category: "еда", Date: "2025-09-11"})
-		if !errors.Is(err, store.ErrBudgetExceeded) {
-			t.Fatalf("got error %v, want %v", err, store.ErrBudgetExceeded)
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 2500, Category: "еда", Date: "2025-09-11"})
+		if !errors.Is(err, service.ErrBudgetExceeded) {
+			t.Fatalf("got error %v, want %v", err, service.ErrBudgetExceeded)
 		}
-		assertTransactionCount(t, 1)
+		assertTransactionCount(t, svc, 1)
 	})
 
 	t.Run("exactly at limit", func(t *testing.T) {
-		_, err := store.AddTransaction(store.Transaction{Amount: 2000, Category: "еда", Date: "2025-09-12"})
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 2000, Category: "еда", Date: "2025-09-12"})
 		assertErr(t, err, false)
-		assertTransactionCount(t, 2)
+		assertTransactionCount(t, svc, 2)
 	})
 
 	t.Run("other category unaffected", func(t *testing.T) {
-		_, err := store.AddTransaction(store.Transaction{Amount: 10000, Category: "аренда", Date: "2025-09-13"})
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 10000, Category: "аренда", Date: "2025-09-13"})
 		assertErr(t, err, false)
-		assertTransactionCount(t, 3)
+		assertTransactionCount(t, svc, 3)
 	})
 }
 
 func TestStore(t *testing.T) {
 	t.Run("assigns sequential IDs", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		first, err := store.AddTransaction(store.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
+		first, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 100, Category: "еда", Date: "2025-09-10"})
 		assertErr(t, err, false)
-		second, err := store.AddTransaction(store.Transaction{Amount: 200, Category: "еда", Date: "2025-09-11"})
+		second, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 200, Category: "еда", Date: "2025-09-11"})
 		assertErr(t, err, false)
 
 		if first.ID != 1 || second.ID != 2 {
@@ -133,21 +134,21 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("list transactions round-trip and order", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		inputs := []store.Transaction{
+		inputs := []domain.Transaction{
 			{Amount: 100.5, Category: "еда", Description: "ланч", Date: "2025-09-10"},
 			{Amount: 200, Category: "такси", Date: "2025-09-12"},
 			{Amount: 300.25, Category: "еда", Description: "ужин", Date: "2025-09-10"},
 		}
 		for _, tx := range inputs {
-			_, err := store.AddTransaction(tx)
+			_, err := svc.AddTransaction(t.Context(), tx)
 			assertErr(t, err, false)
 		}
 
-		got, err := store.ListTransactions()
+		got, err := svc.ListTransactions(t.Context())
 		assertErr(t, err, false)
-		want := []store.Transaction{
+		want := []domain.Transaction{
 			{ID: 2, Amount: 200, Category: "такси", Date: "2025-09-12"},
 			{ID: 3, Amount: 300.25, Category: "еда", Description: "ужин", Date: "2025-09-10"},
 			{ID: 1, Amount: 100.5, Category: "еда", Description: "ланч", Date: "2025-09-10"},
@@ -163,25 +164,25 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("budget check uses exact cents", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		assertErr(t, store.SetBudget(store.Budget{Category: "кофе", Limit: 0.3}), false)
-		_, err := store.AddTransaction(store.Transaction{Amount: 0.1, Category: "кофе", Date: "2025-09-10"})
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кофе", Limit: 0.3}), false)
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 0.1, Category: "кофе", Date: "2025-09-10"})
 		assertErr(t, err, false)
-		_, err = store.AddTransaction(store.Transaction{Amount: 0.2, Category: "кофе", Date: "2025-09-10"})
+		_, err = svc.AddTransaction(t.Context(), domain.Transaction{Amount: 0.2, Category: "кофе", Date: "2025-09-10"})
 		assertErr(t, err, false)
 	})
 
 	t.Run("set budget upserts", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		assertErr(t, store.SetBudget(store.Budget{Category: "кино", Limit: 1000}), false)
-		assertErr(t, store.SetBudget(store.Budget{Category: "кино", Limit: 1500}), false)
-		assertErr(t, store.SetBudget(store.Budget{Category: "еда", Limit: 5000}), false)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кино", Limit: 1000}), false)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кино", Limit: 1500}), false)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "еда", Limit: 5000}), false)
 
-		got, err := store.ListBudgets()
+		got, err := svc.ListBudgets(t.Context())
 		assertErr(t, err, false)
-		want := []store.Budget{
+		want := []domain.Budget{
 			{Category: "еда", Limit: 5000, Period: "month"},
 			{Category: "кино", Limit: 1500, Period: "month"},
 		}
@@ -191,27 +192,27 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("rejects invalid transaction", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		_, err := store.AddTransaction(store.Transaction{Amount: -1, Category: "еда", Date: "2025-09-10"})
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: -1, Category: "еда", Date: "2025-09-10"})
 		assertErr(t, err, true)
-		assertTransactionCount(t, 0)
+		assertTransactionCount(t, svc, 0)
 	})
 
 	t.Run("rejects invalid budget", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		assertErr(t, store.SetBudget(store.Budget{Category: "кино", Limit: 0}), true)
-		assertBudgetCount(t, 0)
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кино", Limit: 0}), true)
+		assertBudgetCount(t, svc, 0)
 	})
 
 	t.Run("load budgets", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
 		input := `[{"category":"кино","limit":1000,"period":"month"},{"category":"еда","limit":5000,"period":"month"}]`
-		assertErr(t, store.LoadBudgets(strings.NewReader(input)), false)
+		assertErr(t, svc.LoadBudgets(t.Context(), strings.NewReader(input)), false)
 
-		got, err := store.ListBudgets()
+		got, err := svc.ListBudgets(t.Context())
 		assertErr(t, err, false)
 		if len(got) != 2 || got[0].Category != "еда" || got[1].Category != "кино" {
 			t.Fatalf("got %+v, want budgets еда and кино sorted by category", got)
@@ -219,58 +220,45 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("load budgets bad json", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		assertErr(t, store.LoadBudgets(strings.NewReader(`{oops`)), true)
+		assertErr(t, svc.LoadBudgets(t.Context(), strings.NewReader(`{oops`)), true)
 	})
 
 	t.Run("load budgets is atomic", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
 		input := `[{"category":"кино","limit":1000},{"category":"","limit":500}]`
-		assertErr(t, store.LoadBudgets(strings.NewReader(input)), true)
-		assertBudgetCount(t, 0)
+		assertErr(t, svc.LoadBudgets(t.Context(), strings.NewReader(input)), true)
+		assertBudgetCount(t, svc, 0)
 	})
 
 	t.Run("reset clears data", func(t *testing.T) {
-		resetStore(t)
+		svc := dbtest.NewService(t, nil)
 
-		assertErr(t, store.SetBudget(store.Budget{Category: "кино", Limit: 1000}), false)
-		_, err := store.AddTransaction(store.Transaction{Amount: 100, Category: "кино", Date: "2025-09-10"})
+		assertErr(t, svc.SetBudget(t.Context(), domain.Budget{Category: "кино", Limit: 1000}), false)
+		_, err := svc.AddTransaction(t.Context(), domain.Transaction{Amount: 100, Category: "кино", Date: "2025-09-10"})
 		assertErr(t, err, false)
 
-		assertErr(t, store.Reset(), false)
+		dbtest.Reset(t, nil)
 
-		assertTransactionCount(t, 0)
-		assertBudgetCount(t, 0)
+		assertTransactionCount(t, svc, 0)
+		assertBudgetCount(t, svc, 0)
 	})
 }
 
-func resetStore(t *testing.T) {
+func assertTransactionCount(t *testing.T, svc service.Service, want int) {
 	t.Helper()
-	dbtest.Setup(t)
-	if err := store.Reset(); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := store.Reset(); err != nil {
-			t.Errorf("reset store: %v", err)
-		}
-	})
-}
-
-func assertTransactionCount(t *testing.T, want int) {
-	t.Helper()
-	list, err := store.ListTransactions()
+	list, err := svc.ListTransactions(t.Context())
 	assertErr(t, err, false)
 	if len(list) != want {
 		t.Fatalf("got %d transactions, want %d", len(list), want)
 	}
 }
 
-func assertBudgetCount(t *testing.T, want int) {
+func assertBudgetCount(t *testing.T, svc service.Service, want int) {
 	t.Helper()
-	list, err := store.ListBudgets()
+	list, err := svc.ListBudgets(t.Context())
 	assertErr(t, err, false)
 	if len(list) != want {
 		t.Fatalf("got %d budgets, want %d", len(list), want)
