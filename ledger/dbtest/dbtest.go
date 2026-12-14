@@ -68,7 +68,7 @@ func Reset(t testing.TB, client *cache.Store) {
 func SetupCache(t testing.TB) *cache.Store {
 	t.Helper()
 
-	cfg := cache.Config{Addr: os.Getenv("TEST_REDIS_ADDR"), DB: 15}
+	cfg := cache.Config{Addr: os.Getenv("TEST_REDIS_ADDR"), Password: os.Getenv("TEST_REDIS_PASSWORD"), DB: 15}
 	if cfg.Addr == "" {
 		cfg.Addr = "localhost:6379"
 	}

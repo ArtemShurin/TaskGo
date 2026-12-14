@@ -49,7 +49,9 @@ func (s *ledger) GetReportSummary(ctx context.Context, from, to string) (domain.
 			log.Printf("cache hit: %s", key)
 			return cached, nil
 		}
-		log.Printf("cache miss: %s", key)
+		if useCache {
+			log.Printf("cache miss: %s", key)
+		}
 	}
 
 	totals, err := s.calculateTotals(ctx, from, to)

@@ -164,23 +164,29 @@ func (s *ledger) invalidate(ctx context.Context, budgets bool) {
 	if !budgets {
 		return
 	}
-	if err := s.cache.Delete(ctx, scoped(ctx, BudgetsCacheKey)); err != nil {
+	key := scoped(ctx, BudgetsCacheKey)
+	if err := s.cache.Delete(ctx, key); err != nil {
 		log.Printf("cache: %v", err)
+		return
 	}
+	log.Printf("cache invalidated: %s", key)
 }
 
 func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
+	key := scoped(ctx, BudgetsCacheKey)
 	rev := s.version(ctx).snapshot()
 	useCache := s.cache != nil
 	if useCache {
 		var cached []domain.Budget
-		hit, err := s.cache.GetJSON(ctx, scoped(ctx, BudgetsCacheKey), &cached)
+		hit, err := s.cache.GetJSON(ctx, key, &cached)
 		if err != nil {
 			log.Printf("cache: %v", err)
 			useCache = false
-		}
-		if hit {
+		} else if hit {
+			log.Printf("cache hit: %s", key)
 			return cached, nil
+		} else {
+			log.Printf("cache miss: %s", key)
 		}
 	}
 
@@ -193,7 +199,7 @@ func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 		result[i].Period = BudgetPeriod
 	}
 	if useCache {
-		if err := s.fill(ctx, rev, scoped(ctx, BudgetsCacheKey), result, budgetsCacheTTL); err != nil {
+		if err := s.fill(ctx, rev, key, result, budgetsCacheTTL); err != nil {
 			log.Printf("cache: %v", err)
 		}
 	}
