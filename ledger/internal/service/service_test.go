@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"ledger/internal/domain"
@@ -11,6 +12,7 @@ import (
 type testRepository struct {
 	domain.BudgetRepository
 	domain.ExpenseRepository
+	mu      sync.Mutex
 	spent   float64
 	inserts int
 }
@@ -28,6 +30,12 @@ func (r *testRepository) AddTransaction(_ context.Context, tx domain.Transaction
 	r.spent += tx.Amount
 	tx.ID = r.inserts
 	return tx, nil
+}
+
+func (r *testRepository) WithExpense(ctx context.Context, fn func(domain.ExpenseWriter) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return fn(r)
 }
 
 func TestBudgetRule(t *testing.T) {

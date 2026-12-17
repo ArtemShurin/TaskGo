@@ -1,0 +1,37 @@
+name: Go integration tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cashapp_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      TEST_STRICT: '1'
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/cashapp_test?sslmode=disable
+      TEST_REDIS_ADDR: 127.0.0.1:6379
+      TEST_REDIS_DB: '15'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '*/go.sum'
+      - name: Run modules sequentially against disposable databases
+        run: |
+          for module in auth ledger gateway; do
+            (cd "$module" && go test -race -count=1 -v ./...) || exit 1
+          done

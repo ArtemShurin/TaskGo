@@ -50,6 +50,10 @@ type bulkRepo struct {
 	insert func(context.Context, domain.Transaction) (domain.Transaction, error)
 }
 
+func (r *bulkRepo) WithExpense(ctx context.Context, fn func(domain.ExpenseWriter) error) error {
+	return fn(r)
+}
+
 func (r *bulkRepo) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	return r.insert(ctx, tx)
 }
@@ -85,9 +89,7 @@ func TestImportPartialOnTimeout(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || got.Accepted != 1 || got.Rejected != 1 || len(got.Errors) != 1 || got.Errors[0].Index != 1 {
 			t.Fatalf("summary=%+v err=%v", got, err)
 		}
-		if len(svc.(*ledger).categories) != 0 {
-			t.Fatal("category locks left after timeout")
-		}
+
 	})
 }
 

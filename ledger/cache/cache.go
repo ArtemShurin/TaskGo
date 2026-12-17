@@ -93,25 +93,3 @@ func (c *Store) SetJSON(ctx context.Context, key string, v any, ttl time.Duratio
 	}
 	return nil
 }
-
-func (c *Store) Delete(ctx context.Context, keys ...string) error {
-	if err := c.Client.Del(ctx, keys...).Err(); err != nil {
-		return fmt.Errorf("redis del: %w", err)
-	}
-	return nil
-}
-
-func (c *Store) DeleteByPattern(ctx context.Context, pattern string) error {
-	iter := c.Client.Scan(ctx, 0, pattern, 100).Iterator()
-	var keys []string
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
-	}
-	if err := iter.Err(); err != nil {
-		return fmt.Errorf("redis scan %s: %w", pattern, err)
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	return c.Delete(ctx, keys...)
-}

@@ -2,15 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	"ledger/app"
 	"ledger/db"
+	"ledger/internal/metrics"
 	"ledger/internal/rpc"
 	"ledger/migrations"
 )
@@ -52,6 +57,20 @@ func run() error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
+	}
+	defer listener.Close()
+	if bind := os.Getenv("LEDGER_METRICS_ADDR"); bind != "" {
+		ml, err := net.Listen("tcp", bind)
+		if err != nil {
+			return fmt.Errorf("metrics listener: %w", err)
+		}
+		httpServer := &http.Server{Handler: metrics.Handler(), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+		defer httpServer.Close()
+		go func() {
+			if err := httpServer.Serve(ml); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("metrics: %v", err)
+			}
+		}()
 	}
 	server := rpc.NewServer(svc)
 	go func() { <-ctx.Done(); server.GracefulStop() }()

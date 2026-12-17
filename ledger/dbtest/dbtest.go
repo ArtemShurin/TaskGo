@@ -30,10 +30,15 @@ var (
 
 func Setup(t testing.TB) *sql.DB {
 	t.Helper()
+	return setup(t, false)
+}
+
+func setup(t testing.TB, required bool) *sql.DB {
+	t.Helper()
 
 	once.Do(func() { setupErr = connect() })
 	if setupErr != nil {
-		if os.Getenv("TEST_STRICT") == "1" || os.Getenv("TEST_DATABASE_URL") != "" {
+		if required || os.Getenv("TEST_STRICT") == "1" || os.Getenv("TEST_DATABASE_URL") != "" {
 			t.Fatal(setupErr)
 		}
 		t.Skipf("test database is not available: %v", setupErr)
@@ -43,7 +48,8 @@ func Setup(t testing.TB) *sql.DB {
 
 func NewService(t testing.TB, c service.Cache) service.Service {
 	t.Helper()
-	repo := pg.New(Setup(t))
+	// Cache integration tests must never skip when PostgreSQL is unavailable.
+	repo := pg.New(setup(t, c != nil))
 	Reset(t, nil)
 	t.Cleanup(func() { Reset(t, nil) })
 	return service.New(repo, repo, c)
@@ -51,15 +57,12 @@ func NewService(t testing.TB, c service.Cache) service.Service {
 
 func Reset(t testing.TB, client *cache.Store) {
 	t.Helper()
-	if _, err := Setup(t).ExecContext(context.Background(), "TRUNCATE expenses, budgets RESTART IDENTITY"); err != nil {
+	if _, err := Setup(t).ExecContext(context.Background(), "TRUNCATE expenses, budgets, ledger_versions RESTART IDENTITY"); err != nil {
 		t.Fatal(err)
 	}
 	if client != nil {
 		ctx := context.Background()
-		if err := client.DeleteByPattern(ctx, "user:*:"+service.BudgetsCacheKey); err != nil {
-			t.Fatal(err)
-		}
-		if err := client.DeleteByPattern(ctx, "user:*:report:summary:*"); err != nil {
+		if err := client.FlushDB(ctx).Err(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -85,10 +88,7 @@ func SetupCache(t testing.TB) *cache.Store {
 
 	client, err := cache.Connect(context.Background(), cfg)
 	if err != nil {
-		if os.Getenv("TEST_STRICT") == "1" || os.Getenv("TEST_REDIS_ADDR") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("test redis is not available: %v", err)
+		t.Fatalf("Redis integration tests require a dedicated Redis: %v", err)
 	}
 	if err := client.FlushDB(context.Background()).Err(); err != nil {
 		t.Fatalf("flush test redis: %v", err)

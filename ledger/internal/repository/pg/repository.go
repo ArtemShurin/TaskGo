@@ -17,7 +17,7 @@ var _ domain.ExpenseRepository = (*Repository)(nil)
 
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
-func (r *Repository) BudgetByCategory(ctx context.Context, category string) (domain.Budget, bool, error) {
+func (r expenseWriter) BudgetByCategory(ctx context.Context, category string) (domain.Budget, bool, error) {
 	b := domain.Budget{Category: category}
 	err := r.db.QueryRowContext(ctx, `SELECT limit_amount FROM budgets WHERE category = $1 AND user_id=$2`, category, domain.Owner(ctx)).Scan(&b.Limit)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -29,7 +29,7 @@ func (r *Repository) BudgetByCategory(ctx context.Context, category string) (dom
 	return b, true, nil
 }
 
-func (r *Repository) SumByCategory(ctx context.Context, category, date string) (float64, error) {
+func (r expenseWriter) SumByCategory(ctx context.Context, category, date string) (float64, error) {
 	var spent float64
 	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = $1 AND user_id=$2 AND date >= date_trunc('month',$3::date)::date AND date < (date_trunc('month',$3::date)+interval '1 month')::date`, category, domain.Owner(ctx), date).Scan(&spent)
 	if err != nil {
@@ -38,7 +38,7 @@ func (r *Repository) SumByCategory(ctx context.Context, category, date string) (
 	return spent, nil
 }
 
-func (r *Repository) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
+func (r expenseWriter) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	if err := r.db.QueryRowContext(ctx,
 		`INSERT INTO expenses (amount, category, description, date,user_id)
 		 VALUES ($1, $2, $3, $4,$5) RETURNING id`,
@@ -105,33 +105,60 @@ func (r *Repository) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 }
 
 func (r *Repository) UpsertBudget(ctx context.Context, b domain.Budget) error {
-	return upsertBudget(ctx, r.db, b)
+	return r.UpsertBudgets(ctx, []domain.Budget{b})
+}
+
+type expenseWriter struct{ db *sql.Tx }
+
+func (r *Repository) Versions(ctx context.Context) (domain.Versions, error) {
+	var v domain.Versions
+	err := r.db.QueryRowContext(ctx, "SELECT report_version,budget_version FROM ledger_versions WHERE user_id=$1", domain.Owner(ctx)).Scan(&v.Report, &v.Budgets)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, nil
+	}
+	return v, err
+}
+
+// The upsert locks even the first write for an owner with no existing budget.
+// READ COMMITTED gives the next statement a fresh snapshot after a lock wait.
+func (r *Repository) write(ctx context.Context, budget bool, fn func(*sql.Tx) error) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO ledger_versions (user_id,report_version,budget_version)
+ VALUES ($1,1,CASE WHEN $2 THEN 1 ELSE 0 END)
+ ON CONFLICT (user_id) DO UPDATE SET report_version=ledger_versions.report_version+1,
+ budget_version=ledger_versions.budget_version+EXCLUDED.budget_version`, domain.Owner(ctx), budget)
+	if err != nil {
+		return fmt.Errorf("lock ledger: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) WithExpense(ctx context.Context, fn func(domain.ExpenseWriter) error) error {
+	return r.write(ctx, false, func(tx *sql.Tx) error { return fn(expenseWriter{tx}) })
 }
 
 func (r *Repository) UpsertBudgets(ctx context.Context, list []domain.Budget) error {
-	sqlTx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
+	if len(list) == 0 {
+		return nil
 	}
-	defer sqlTx.Rollback()
-
-	for _, b := range list {
-		if err := upsertBudget(ctx, sqlTx, b); err != nil {
-			return fmt.Errorf("upsert budget %q: %w", b.Category, err)
+	return r.write(ctx, true, func(tx *sql.Tx) error {
+		for _, b := range list {
+			if err := upsertBudget(ctx, tx, b); err != nil {
+				return fmt.Errorf("upsert budget %q: %w", b.Category, err)
+			}
 		}
-	}
-	if err := sqlTx.Commit(); err != nil {
-		return fmt.Errorf("commit budgets: %w", err)
-	}
-
-	return nil
+		return nil
+	})
 }
 
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func upsertBudget(ctx context.Context, e execer, b domain.Budget) error {
+func upsertBudget(ctx context.Context, e *sql.Tx, b domain.Budget) error {
 	_, err := e.ExecContext(ctx,
 		`INSERT INTO budgets (category, limit_amount,user_id) VALUES ($1, $2,$3)
 		 ON CONFLICT (user_id, category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`,
@@ -139,30 +166,23 @@ func upsertBudget(ctx context.Context, e execer, b domain.Budget) error {
 	return err
 }
 
-func (r *Repository) Categories(ctx context.Context, from, to string) ([]string, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT category FROM expenses
- WHERE user_id=$3 AND date BETWEEN $1 AND $2 ORDER BY category`, from, to, domain.Owner(ctx))
+// One statement gives all amounts and limits the same MVCC snapshot.
+func (r *Repository) ReportSnapshot(ctx context.Context, from, to string) ([]domain.CategoryTotal, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT e.category, SUM(e.amount), b.limit_amount
+ FROM expenses e LEFT JOIN budgets b ON b.user_id=e.user_id AND b.category=e.category
+ WHERE e.user_id=$1 AND e.date BETWEEN $2 AND $3
+ GROUP BY e.category,b.limit_amount ORDER BY e.category`, domain.Owner(ctx), from, to)
 	if err != nil {
-		return nil, fmt.Errorf("report categories: %w", err)
+		return nil, fmt.Errorf("report snapshot: %w", err)
 	}
 	defer rows.Close()
-	var categories []string
+	result := []domain.CategoryTotal{}
 	for rows.Next() {
-		var category string
-		if err := rows.Scan(&category); err != nil {
-			return nil, fmt.Errorf("scan category: %w", err)
+		var item domain.CategoryTotal
+		if err := rows.Scan(&item.Category, &item.Total, &item.BudgetLimit); err != nil {
+			return nil, err
 		}
-		categories = append(categories, category)
+		result = append(result, item)
 	}
-	return categories, rows.Err()
-}
-
-func (r *Repository) SumForPeriod(ctx context.Context, category, from, to string) (float64, error) {
-	var total float64
-	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount),0) FROM expenses
- WHERE category=$1 AND user_id=$4 AND date BETWEEN $2 AND $3`, category, from, to, domain.Owner(ctx)).Scan(&total)
-	if err != nil {
-		return 0, fmt.Errorf("report category sum: %w", err)
-	}
-	return total, nil
+	return result, rows.Err()
 }
