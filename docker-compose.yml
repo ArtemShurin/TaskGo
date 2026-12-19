@@ -81,8 +81,6 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-      redis:
-        condition: service_healthy
 
   gateway:
     build: ./gateway

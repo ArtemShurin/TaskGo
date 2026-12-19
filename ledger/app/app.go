@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"ledger/cache"
 	"ledger/db"
@@ -21,14 +22,21 @@ func Open(ctx context.Context) (service.Service, func(), error) {
 	var cached service.Cache
 	cfg, err := cache.ConfigFromEnv()
 	var client *cache.Store
-	if err == nil {
-		client, err = cache.Connect(ctx, cfg)
-	}
 	if err != nil {
-		log.Printf("cache disabled, working without Redis: %v", err)
+		log.Printf("cache disabled, invalid Redis configuration: %v", err)
 	} else {
+		// Keep the pool even when the startup probe fails. A later GET can
+		// establish a fresh connection without a background retry loop.
+		client = &cache.Store{Client: cache.NewClient(cfg)}
 		cached = client
-		log.Printf("connected to redis %s (db %d)", cfg.Addr, cfg.DB)
+		probe, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		err := client.Ping(probe).Err()
+		cancel()
+		if err != nil {
+			log.Printf("Redis unavailable at startup, will retry on demand: %v", err)
+		} else {
+			log.Printf("connected to redis %s (db %d)", cfg.Addr, cfg.DB)
+		}
 	}
 	repo := pg.New(conn)
 	closeFn := func() {

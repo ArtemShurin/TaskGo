@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"ledger/app"
 	"ledger/cache"
 	"ledger/dbtest"
 	"ledger/internal/domain"
@@ -50,6 +51,38 @@ func pauseServer(t *testing.T) *cache.Store {
 			t.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestCacheRecoveryAfterStartupFailure(t *testing.T) {
+	t.Setenv("TEST_STRICT", "1")
+	dbtest.Reset(t, nil)
+	t.Cleanup(func() { dbtest.Reset(t, nil) })
+	c := pauseServer(t)
+	t.Setenv("DATABASE_URL", dbtest.DSN())
+	t.Setenv("REDIS_ADDR", c.Options().Addr)
+	t.Setenv("REDIS_DB", "1")
+	t.Setenv("REDIS_PASSWORD", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	assertErr(t, c.Do(ctx, "CLIENT", "PAUSE", 2000, "ALL").Err(), false)
+	svc, closeFn, err := app.Open(ctx)
+	assertErr(t, err, false)
+	defer closeFn()
+	assertErr(t, svc.SetBudget(ctx, domain.Budget{Category: "food", Limit: 100}), false)
+	before := metrics.Errors.Load()
+	assertBudgetCount(t, svc, 1)
+	if metrics.Errors.Load() != before+1 {
+		t.Fatal("expected PostgreSQL fallback during Redis startup failure")
+	}
+	hits := metrics.Budgets.Hits.Load()
+	for metrics.Budgets.Hits.Load() == hits {
+		select {
+		case <-ctx.Done():
+			t.Fatal("cache did not recover on the same Ledger instance")
+		case <-time.After(100 * time.Millisecond):
+			assertBudgetCount(t, svc, 1)
+		}
 	}
 }
 

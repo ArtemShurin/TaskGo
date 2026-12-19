@@ -101,12 +101,16 @@ func SetupCache(t testing.TB) *cache.Store {
 	return client
 }
 
-func connect() error {
+func DSN() string {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		dsn = defaultURL
 	}
+	return dsn
+}
 
+func connect() error {
+	dsn := DSN()
 	if err := ensureDatabase(dsn); err != nil {
 		return err
 	}
